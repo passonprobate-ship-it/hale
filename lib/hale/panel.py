@@ -481,7 +481,8 @@ def make_handler(paths, state, conf):
                              "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "no-referrer")
+            # not no-referrer: under it browsers send "Origin: null" on every form POST, which the origin check refuses
+            self.send_header("Referrer-Policy", "same-origin")
             for k, v in (extra or []):
                 self.send_header(k, v)
             self.end_headers()
@@ -565,7 +566,8 @@ def make_handler(paths, state, conf):
             now = time.time()
             peer = self.client_address[0]
             if not self._same_origin():
-                sys.stderr.write("hale panel: refused %s: cross-origin POST\n" % peer)
+                sys.stderr.write("hale panel: refused %s: cross-origin POST (Origin %s, Host %s)\n" % (
+                    peer, (self.headers.get("Origin") or "")[:80], (self.headers.get("Host") or "")[:80]))
                 return self.send_error(403)
             form = self._form()
             if form is None:

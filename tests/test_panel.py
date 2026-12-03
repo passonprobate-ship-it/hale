@@ -146,6 +146,16 @@ class PanelServer(unittest.TestCase):
         self.assertEqual(r.status, 403)
         self.assertEqual(os.listdir(self.p.queue), [])
 
+    def test_browser_origin_passes_and_referrer_policy_keeps_it(self):
+        # Under Referrer-Policy: no-referrer, browsers send "Origin: null" on every form POST (Fetch spec), so the
+        # first real browser login was refused as cross-origin. curl sends no Origin, which is why tests missed it.
+        r, _ = self.req("GET", "/")
+        self.assertEqual(r.getheader("Referrer-Policy"), "same-origin")
+        r, _ = self.req("POST", "/login", {"token": self.token}, headers={"Origin": "http://127.0.0.1:%d" % self.port})
+        self.assertEqual(r.status, 303)
+        r, _ = self.req("POST", "/login", {"token": self.token}, headers={"Origin": "null"})
+        self.assertEqual(r.status, 403)          # a sandboxed frame elsewhere sends null: still refused
+
     def test_dns_rebinding_host_refused(self):
         r, _ = self.req("GET", "/", headers={"Host": "evil.example"})
         self.assertEqual(r.status, 421)
