@@ -65,7 +65,8 @@ def _ts(s):
 def _ago(sec):
     sec = max(0, int(sec))
     if sec < 3600:
-        return "%d minutes" % max(1, sec // 60)
+        m = max(1, sec // 60)
+        return "%d minute%s" % (m, "" if m == 1 else "s")
     if sec < 3 * 86400:
         return "%d hours" % (sec // 3600)
     return "%d days" % (sec // 86400)
