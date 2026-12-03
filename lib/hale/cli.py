@@ -134,7 +134,8 @@ def status_data(cfg):
                          "units": last_run.get("units", [])} if last_run else None,
             "timers": timers, "running": running,
             "open_alerts": [{"key": k, "title": a.get("title"), "since": a.get("first_seen")} for k, a in sorted(alerts.items())],
-            "recent": recent, "kin": _kin_status(cfg), "shield": _shield_status(cfg)}
+            "recent": recent, "kin": _kin_status(cfg), "shield": _shield_status(cfg),
+            "panel": {"enabled": cfg.getbool("panel", "enabled", False), "port": cfg.getint("panel", "port", 8766)}}
 
 
 def _shield_status(cfg):
