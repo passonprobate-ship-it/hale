@@ -1,0 +1,10 @@
+[Unit]
+Description=Hale weekly run, in the maintenance window
+
+[Timer]
+# keep in step with [window] in /etc/hale/hale.conf (UTC)
+OnCalendar=Sun *-*-* 14:00:00 UTC
+Persistent=false
+
+[Install]
+WantedBy=timers.target

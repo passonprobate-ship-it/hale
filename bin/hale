@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Hale entry point. bash + Python 3 standard library only.
+set -euo pipefail
+here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+HALE_HOME="${HALE_HOME:-$(dirname "$here")}"
+py="$(command -v python3 || true)"
+if [[ -z "$py" ]]; then
+    echo "hale: python3 is missing; Hale needs Python 3.6 or newer" >&2
+    exit 3
+fi
+if ! "$py" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 6) else 1)'; then
+    echo "hale: $("$py" --version 2>&1) is too old; Hale needs Python 3.6 or newer" >&2
+    exit 3
+fi
+# -I: isolated mode (ignore PYTHON* env vars and the user site); -B: write no .pyc files
+exec "$py" -I -B -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from hale.cli import main; sys.exit(main(sys.argv[1:]))' "$HALE_HOME/lib" "$@"

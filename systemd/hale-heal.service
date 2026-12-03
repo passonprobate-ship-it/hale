@@ -1,0 +1,9 @@
+[Unit]
+Description=Hale heal (restart failed services, clean a full disk, renew certificates, ...)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/hale heal --quiet
+TimeoutStartSec=30min
+Nice=10

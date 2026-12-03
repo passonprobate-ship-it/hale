@@ -1,0 +1,12 @@
+[Unit]
+Description=Hale boot check (finish or roll back a kernel unit after its reboot)
+After=network-online.target multi-user.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/hale boot-check
+TimeoutStartSec=30min
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,11 @@
+[Unit]
+Description=Hale shield: known flaws, safe hardening, break-in watch, Ubuntu Pro
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/hale shield check --quiet
+TimeoutStartSec=1h
+Nice=10
+IOSchedulingClass=idle

@@ -1,0 +1,11 @@
+[Unit]
+Description=Hale run started by hand (dashboard button): now, never reboots
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/hale run --now --no-reboot --wait-lock 30
+SuccessExitStatus=4
+TimeoutStartSec=3h
+Nice=5

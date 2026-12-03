@@ -1,0 +1,10 @@
+[Unit]
+Description=Hale security updates, every 4 hours (flaws are now used within days of being published)
+
+[Timer]
+OnCalendar=*-*-* 03/4:30:00 UTC
+RandomizedDelaySec=20min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

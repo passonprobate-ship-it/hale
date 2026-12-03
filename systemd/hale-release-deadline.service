@@ -1,0 +1,6 @@
+[Unit]
+Description=Hale release upgrade deadline check
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/hale release deadline

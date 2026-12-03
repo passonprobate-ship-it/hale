@@ -1,0 +1,13 @@
+[Unit]
+Description=Hale self-update (install a newer signed Hale release once it has settled)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/hale self-update --quiet
+# exit 6 = could not check / not kept: Hale mails that itself (after [update] alert_days for a missing token or
+# no network), so it is not a failed service (it made "needs you: Failed services" on a server)
+SuccessExitStatus=6
+TimeoutStartSec=30min
+Nice=10

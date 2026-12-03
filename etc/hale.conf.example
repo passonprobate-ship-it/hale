@@ -1,0 +1,106 @@
+; Hale configuration: copy to /etc/hale/hale.conf. Every setting is optional.
+; INI format (Python configparser), so it works on every Python 3.
+
+[server]
+name = web1
+admin_email =
+timezone = UTC
+
+[window]
+day = sun              ; any = no window: restarts and reboots whenever a run needs them, daily run
+start = 14:00          ; in [server] timezone
+max_minutes = 90
+maintenance_page = no
+
+[policy]
+mode = plan            ; plan = report only (start here); auto = upgrade, tested, rolled back on failure
+security_daily = yes
+minor = auto
+major_side_by_side = auto
+major_delay_days = 30  ; a new major line must be out this long before it counts
+data_store_major = email
+release_upgrade = email   ; email = mail the plan; auto (or auto-with-snapshot) = upgrade by itself once Ubuntu
+                          ; offers it (LTS -> LTS from the first point release, e.g. 26.04.1); needs [backup]
+release_block_days = 30   ; after a failed release upgrade (rolled back), wait this long before trying again
+snapshots = no
+urgent_months = 6      ; under this much support left = urgent
+release_warn_months = 12
+
+[email]
+method = agentmail     ; agentmail | smtp
+from =                 ; AgentMail inbox address, e.g. yourinbox@agentmail.to
+key_file = /etc/hale/agentmail.key   ; the API key, root-only (0600). Never in this file.
+remind_days = 7        ; an open problem is mailed again at most this often
+repeat_hours = 6       ; the same subject to the same people at most this often (machine-wide)
+max_per_day = 10       ; at most this many mails in 24 hours (0 = no limit)
+
+[heal]
+disks = /              ; comma-separated mount points to watch
+disk_clean = 85        ; % full: clean caches, old kernels, journal, old rotated logs
+disk_alert = 90        ; % full after cleaning: email
+log_dirs = /var/log
+cert_paths = /etc/letsencrypt/live/*/cert.pem
+cert_days = 14
+restarts_per_day = 3
+
+[paths]
+; state_dir = /var/lib/hale     ; default as root; ~/.local/state/hale otherwise
+; cache_dir = /var/cache/hale
+
+[eol]
+api = https://endoflife.date/api/v1/products/
+max_age_days = 7
+timeout = 10
+
+; Kin: machines that watch each other (watching only; none can change another).
+; Leave this out and the weekly all-clear email is the heartbeat.
+; [kin]
+; name = home                         ; the same on every member
+; key_file = /etc/hale/kin.key        ; the same random key on every member (hale kin keygen), 0600
+; members = web1, web2              ; Tailscale names or addresses of all members (this one may be listed too)
+; port = 8765
+; listen = tailscale                  ; serve the note on the Tailscale IPv4 address only
+; quiet_hours = 36                    ; no answer this long = email that member's admin
+; stuck_hours = 24
+
+[shield]
+; Security beyond updates, every 4 hours (hale-shield.timer): known flaws in app packages (OSV.dev, CISA KEV,
+; EPSS), safe hardening, a break-in watch, Ubuntu Pro. Only package names and versions leave the machine.
+enabled = yes
+online = yes             ; no = use only the saved lists (no lookups)
+harden = auto            ; auto = apply the safe fixes (with [policy] mode = auto); report = only say
+epss_alert = 0.1         ; mail a flaw when its chance of attacks within 30 days is at least this (0.1 = 10%)
+dirs =                   ; extra app folders to scan (comma-separated globs), e.g. /var/www/*
+secret_dirs = /var/www,/srv,/opt,/home,/root   ; where to look for .env files and private keys open to everyone
+pro_token_file = /etc/hale/pro.token           ; Ubuntu Pro token (ubuntu.com/pro, free for 5 machines), root 0600
+
+[apps]
+restart = yes          ; after a runtime major (Node), pm2 reload the apps so the tests check them on the new runtime
+
+[update]
+; Hale updates itself from signed releases (checked with the keys in /opt/hale/data/release-keys).
+enabled = yes
+source = github:passonprobate-ship-it/hale   ; or url:https://host/path  or dir:/srv/hale-releases
+token_file = /etc/hale/github.token          ; read-only token for a private repo (root 0600); none = public repo
+delay_days = 7                               ; install a release this long after it is published, unless urgent
+
+; A bootable copy of the whole machine: the way back from an Ubuntu release upgrade.
+; pi-sd = Raspberry Pi 5 with its system on NVMe and a spare SD card (labels below). The card is ERASED and
+; kept as a full copy; Hale boots it once to prove it works before upgrading (tryboot).
+;[backup]
+;method = pi-sd          ; pi-sd = a Raspberry Pi 5 with a spare SD card as a bootable copy;
+;                        ; none = upgrade in place, no way back (dumps first; for machines that can be rebuilt)
+;root_label = writable-sd
+;boot_label = SYSBOOT-SD
+;main_root_label = writable
+;main_boot_label = system-boot
+
+; After the release upgrade:
+;[release]
+;redis_to_valkey = yes   ; Redis -> Valkey (Ubuntu main, fully supported), data carried over
+;java = 25               ; also install this OpenJDK and make it the default `java` (apps pin theirs with JAVA_HOME)
+;rehearse = yes          ; pi-sd: try the whole upgrade on the backup copy first; the main system waits for it to pass
+;accept = dovecot-2.4    ; known breaking changes the admin has a fix ready for (`hale release status` lists them)
+;venv_dirs = /srv/tools  ; more folders with Python venvs to rebuild on the new Python (app folders are found)
+; /etc/hale/release-after.d/*: the admin's own steps after the upgrade, before the tests (root-owned, executable;
+; get HALE_FROM / HALE_TO). A failing one fails the upgrade.

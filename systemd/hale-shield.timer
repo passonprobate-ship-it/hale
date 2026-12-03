@@ -1,0 +1,10 @@
+[Unit]
+Description=Hale shield, every 4 hours
+
+[Timer]
+OnCalendar=*-*-* 00/4:10:00 UTC
+RandomizedDelaySec=20min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

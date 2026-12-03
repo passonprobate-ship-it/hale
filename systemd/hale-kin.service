@@ -1,0 +1,34 @@
+[Unit]
+Description=Hale kin note (signed status for the kin, on the Tailscale address only)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+# Unprivileged: root jobs write /var/lib/hale-kin/note.json; this only signs and serves it,
+# to kin member addresses, for signed requests.
+User=hale-kin
+Group=hale-kin
+ExecStart=/usr/local/bin/hale kin serve
+Restart=always
+RestartSec=30
+Nice=10
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+MemoryMax=96M
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target

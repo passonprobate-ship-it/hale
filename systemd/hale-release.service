@@ -1,0 +1,10 @@
+[Unit]
+Description=Hale Ubuntu release upgrade (the step between its reboots; started by the boot check)
+After=network-online.target multi-user.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/hale release continue
+TimeoutStartSec=8h
+KillMode=process

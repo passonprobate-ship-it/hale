@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.log
+.env
+/local/
+dist/
+CLAUDE.local.md

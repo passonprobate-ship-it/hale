@@ -1,0 +1,11 @@
+[Unit]
+Description=Hale weekly run (upgrade one tested unit at a time)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/hale run --heartbeat
+SuccessExitStatus=4
+TimeoutStartSec=3h
+Nice=5

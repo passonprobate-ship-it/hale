@@ -1,0 +1,10 @@
+[Unit]
+Description=Hale kin check, every hour
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=1h
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,8 @@
+[Unit]
+Description=Hale release upgrade deadline: a new system that has not passed its checks 50 min after boot goes back to the backup
+
+[Timer]
+OnBootSec=50min
+
+[Install]
+WantedBy=timers.target

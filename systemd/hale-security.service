@@ -1,0 +1,11 @@
+[Unit]
+Description=Hale daily security updates
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/hale run --security-only
+SuccessExitStatus=4
+TimeoutStartSec=1h
+Nice=5

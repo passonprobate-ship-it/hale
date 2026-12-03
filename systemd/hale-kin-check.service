@@ -1,0 +1,9 @@
+[Unit]
+Description=Hale kin check (read the other members' notes; email a member's admin if it went quiet)
+After=network-online.target tailscaled.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/hale kin check --quiet
+TimeoutStartSec=10min
+Nice=10
