@@ -81,6 +81,7 @@ if grep -q '^\[kin\]' /etc/hale/hale.conf; then
     chgrp hale-kin /etc/hale /etc/hale/hale.conf /etc/hale/kin.key
     chmod 0750 /etc/hale; chmod 0640 /etc/hale/hale.conf /etc/hale/kin.key
     install -d -m 0750 -o root -g hale-kin /var/lib/hale-kin
+    install -d -m 3770 -o root -g hale-kin /var/lib/hale-kin/asks
     /usr/local/bin/hale heal --quiet >/dev/null 2>&1 || true   # writes the first note
     systemctl enable hale-kin.service hale-kin-check.timer >/dev/null
     systemctl restart hale-kin.service
@@ -100,7 +101,13 @@ if grep -Eq '^\s*enabled\s*=\s*yes' <(sed -n '/^\[panel\]/,/^\[/p' /etc/hale/hal
     systemctl restart hale-panel-queue.path
     echo "  panel: on. Token: sudo hale panel token   Where: sudo hale panel"
 else
-    systemctl disable --now hale-panel.service hale-panel-queue.path >/dev/null 2>&1 || true
+    systemctl disable --now hale-panel.service >/dev/null 2>&1 || true
+    # kin asks ([kin] accept) are taken by the same watcher, panel or not
+    if grep -Eq '^\s*accept\s*=\s*\S' <(sed -n '/^\[kin\]/,/^\[/p' /etc/hale/hale.conf); then
+        systemctl enable hale-panel-queue.path >/dev/null; systemctl restart hale-panel-queue.path
+    else
+        systemctl disable --now hale-panel-queue.path >/dev/null 2>&1 || true
+    fi
 fi
 
 echo "Hale $(/usr/local/bin/hale status 2>/dev/null | head -1 | awk '{print $2}') installed in /opt/hale."

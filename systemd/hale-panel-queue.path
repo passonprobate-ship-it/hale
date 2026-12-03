@@ -1,8 +1,9 @@
 [Unit]
-Description=Hale panel requests (a button press drops a file here)
+Description=Hale requests (a panel button press, or a kin member's signed ask, drops a file here)
 
 [Path]
 PathExistsGlob=/var/lib/hale-panel/queue/*.json
+PathExistsGlob=/var/lib/hale-kin/asks/*.json
 Unit=hale-panel-queue.service
 
 [Install]

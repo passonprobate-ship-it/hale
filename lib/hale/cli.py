@@ -432,7 +432,7 @@ def cmd_ledger(cfg, args):
             print(json.dumps(e, sort_keys=True))
         return 0
     for e in entries:
-        bits = [e["time"], e["event"].ljust(16), e.get("unit", "") if e["event"] != "healed" else e.get("what", "")]
+        bits = [e["time"], e["event"].ljust(16), e.get("unit", "") if e["event"] not in ("healed", "panel") else e.get("what", "")]
         if e.get("reason"):
             bits.append("- " + e["reason"][:160])
         if e["event"] == "run-end":

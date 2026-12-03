@@ -57,6 +57,7 @@ timeout = 10
 ; [kin]
 ; name = home                         ; the same on every member
 ; key_file = /etc/hale/kin.key        ; the same random key on every member (hale kin keygen), 0600
+; accept =                            ; buttons the kin may ask THIS machine to press: heal, security, refresh, run (default none)
 ; members = web1, web2              ; Tailscale names or addresses of all members (this one may be listed too)
 ; port = 8765
 ; listen = tailscale                  ; serve the note on the Tailscale IPv4 address only

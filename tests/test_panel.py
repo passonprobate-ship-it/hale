@@ -268,3 +268,193 @@ class Pieces(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------- kin asks + the kin overview
+
+from hale import kin  # noqa: E402
+import socket  # noqa: E402
+
+
+def _free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+class KinAsk(unittest.TestCase):
+    """A real kin server on loopback: a signed ask is queued; forged, replayed, unaccepted ones are not."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.key = os.path.join(self.d, "kin.key")
+        with open(self.key, "w") as f:
+            f.write("k" * 64)
+        self.asks = os.path.join(self.d, "asks")
+        os.makedirs(self.asks)
+        self.orig = kin.ASK_DIR
+        kin.ASK_DIR = self.asks
+        self.port = _free_port()
+        self.member = "127.0.0.1:%d" % self.port
+        vals = {("kin", "name"): "home", ("kin", "members"): self.member, ("kin", "port"): self.port,
+                ("kin", "key_file"): self.key, ("kin", "accept"): "heal, refresh, bogus"}
+        self.cfg = Cfg(self.d, vals)
+        srv = kin.Kin(self.cfg)
+        srv.listen_address = lambda: "127.0.0.1"
+        threading.Thread(target=srv.serve, daemon=True).start()
+        for _ in range(50):
+            try:
+                socket.create_connection(("127.0.0.1", self.port), timeout=1).close()
+                break
+            except OSError:
+                time.sleep(0.05)
+
+    def tearDown(self):
+        kin.ASK_DIR = self.orig
+        shutil.rmtree(self.d)
+
+    def post(self, obj):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request("POST", kin.ASK_PATH, body=json.dumps(obj), headers={"Content-Type": "application/json"})
+        r = c.getresponse()
+        r.read()
+        c.close()
+        return r.status
+
+    def test_accepted_list_is_only_known_actions(self):
+        self.assertEqual(kin.accepted(self.cfg), ["heal", "refresh"])
+        self.assertEqual(kin.accepted(Cfg(self.d)), [])          # default: accepts nothing
+
+    def test_signed_ask_is_queued_and_answer_verified(self):
+        body = kin.Kin(self.cfg).ask(self.member, "heal")
+        self.assertEqual(body["queued"], "heal")
+        files = os.listdir(self.asks)
+        self.assertEqual(len(files), 1)
+        self.assertTrue(kin.ASK_NAME.match(files[0]))
+        req = json.load(open(os.path.join(self.asks, files[0])))
+        self.assertEqual((req["action"], req["from"], req["asker"]), ("heal", "127.0.0.1", "web1"))
+
+    def test_not_accepted_forged_and_replayed_asks_refused(self):
+        with self.assertRaises(ValueError):
+            kin.Kin(self.cfg).ask(self.member, "run")              # this machine doesn't accept run
+        k = b"k" * 64
+        p = {"t": int(time.time()), "n": "ab" * 16, "action": "heal", "from": "web1"}
+        self.assertEqual(self.post(dict(p, s=kin.sign_ask(b"x" * 64, p))), 403)    # wrong key
+        self.assertEqual(self.post(dict(p, action="refresh", s=kin.sign_ask(k, p))), 403)   # tampered
+        old = dict(p, t=p["t"] - 3600, n="cd" * 16)
+        self.assertEqual(self.post(dict(old, s=kin.sign_ask(k, old))), 403)        # stale
+        self.assertEqual(self.post(dict(p, s=kin.sign_ask(k, p))), 200)
+        self.assertEqual(self.post(dict(p, s=kin.sign_ask(k, p))), 403)            # replay
+        self.assertEqual(self.post({"action": "heal"}), 403)                         # unsigned
+        self.assertEqual(len(os.listdir(self.asks)), 1)
+
+    def test_ask_only_to_members(self):
+        with self.assertRaises(ValueError):
+            kin.Kin(self.cfg).ask("100.64.0.99", "heal")
+
+
+class TakeKin(Take):
+    def setUp(self):
+        Take.setUp(self)
+        self.p.kin_asks = os.path.join(self.d, "asks")
+        os.makedirs(self.p.kin_asks)
+        self.cfg.vals.update({("kin", "name"): "home", ("kin", "members"): "100.64.0.11",
+                              ("kin", "accept"): "heal"})
+        self.asked = []
+
+    def take(self, now=1000.0):
+        return panel.take(self.cfg, self.p, start=lambda u: (self.started.append(u) or (True, "")), ledger=self.led,
+                          now=now, ask=lambda m, a: self.asked.append((m, a)))
+
+    def drop_ask(self, name, data):
+        with open(os.path.join(self.p.kin_asks, name), "w") as f:
+            json.dump(data, f)
+
+    def test_kin_ask_acts_only_on_accepted_actions(self):
+        self.drop_ask("1733000000000-0123456789abcdef.json", {"action": "heal", "from": "100.64.0.11", "asker": "bravo"})
+        self.drop_ask("1733000000001-0123456789abcdef.json", {"action": "run", "from": "100.64.0.11", "asker": "bravo"})
+        self.take()
+        self.assertEqual(self.started, ["hale-heal.service"])
+        self.assertEqual(os.listdir(self.p.kin_asks), [])
+        self.assertIn("kin bravo at 100.64.0.11", self.led.events[0]["by"])
+        self.assertFalse(self.led.events[1]["ok"])
+
+    def test_kin_asks_cannot_use_panel_only_requests(self):
+        self.drop_ask("1733000000000-0123456789abcdef.json", {"action": "kin-ask", "member": "100.64.0.11", "ask": "heal"})
+        self.drop_ask("1733000000001-0123456789abcdef.json", {"action": "kin-check"})
+        self.take()
+        self.assertEqual((self.started, self.asked), ([], []))
+
+    def test_panel_forwards_an_ask_to_a_member_only(self):
+        self.drop("1733000000000-0123456789abcdef.json", {"action": "kin-ask", "member": "100.64.0.11", "ask": "heal"})
+        self.drop("1733000000001-0123456789abcdef.json", {"action": "kin-ask", "member": "100.64.0.66", "ask": "heal"})
+        self.drop("1733000000002-0123456789abcdef.json", {"action": "kin-ask", "member": "100.64.0.11", "ask": "shell"})
+        self.drop("1733000000003-0123456789abcdef.json", {"action": "kin-ask", "member": "100.64.0.11", "ask": "heal"})
+        done = self.take()
+        self.assertEqual(self.asked, [("100.64.0.11", "heal")])                 # the repeat is rate-limited
+        self.assertEqual([d[1] for d in done], [True, False, False, False])
+
+    def test_kin_check_starts_the_check_unit(self):
+        self.drop("1733000000000-0123456789abcdef.json", {"action": "kin-check"})
+        self.take()
+        self.assertEqual(self.started, ["hale-kin-check.service"])
+
+
+KIN_SNAP = dict(SNAP, kin_view={"name": "home", "checked": "2026-12-03T14:30:00Z", "quiet_s": 36 * 3600, "members": [
+    {"address": "100.64.0.11", "name": "bravo", "last_seen": "2026-12-03T14:30:00Z", "error": None, "fails_in_a_row": 0,
+     "ms": 40, "version": "0.10.0", "mode": "auto", "last_run": {"time": "2026-12-03T12:00:00Z", "result": "ok"},
+     "open": [{"title": "<img src=x onerror=alert(1)> cert expiring", "since": "2026-12-02T10:00:00Z"}],
+     "outbox": 0, "waiting": 0, "accepts": ["heal", "refresh"], "panel": 8766},
+    {"address": "100.64.0.12", "name": "charlie", "last_seen": "2026-11-20T10:00:00Z", "error": "timeout",
+     "fails_in_a_row": 30, "ms": None, "version": "0.9.5", "mode": "plan", "last_run": None, "open": [],
+     "outbox": 0, "waiting": 2, "accepts": [], "panel": None}]})
+
+
+class KinPage(unittest.TestCase):
+    NOW = 1796311800.0   # 2026-12-03T15:30:00Z
+
+    def test_tones(self):
+        ms = KIN_SNAP["kin_view"]["members"]
+        self.assertEqual(panel.member_tone(ms[0], self.NOW, 36 * 3600)[0], "need")     # open problem
+        self.assertEqual(panel.member_tone(ms[1], self.NOW, 36 * 3600)[1], "Gone quiet.")
+        ok = dict(ms[0], open=[])
+        self.assertEqual(panel.member_tone(ok, self.NOW, 36 * 3600)[0], "well")
+
+    def test_page_escapes_notes_and_only_offers_accepted_buttons(self):
+        page = panel.render_kin(KIN_SNAP, "csrf1", now=self.NOW)
+        self.assertNotIn("<img src=x", page)
+        self.assertIn("&lt;img", page)
+        self.assertEqual(page.count('name="action" value="kin-ask"'), 2)      # bravo: heal + refresh; charlie none
+        self.assertIn('value="100.64.0.11"', page)
+        self.assertNotIn('value="100.64.0.12"><input', page)
+        self.assertIn("accepts no buttons", page)
+        self.assertIn("http://100.64.0.11:8766/", page)
+        self.assertIn("need <em>you</em>", page)
+
+    def test_no_kin(self):
+        self.assertIn("No <em>kin</em>", panel.render_kin(SNAP, "c"))
+
+
+class KinPageServer(PanelServer):
+    def setUp(self):
+        PanelServer.setUp(self)
+        with open(self.p.snapshot, "w") as f:
+            json.dump(KIN_SNAP, f)
+
+    def test_kin_page_and_ask_to_members_only(self):
+        sid, csrf, page = self.login()
+        self.assertIn('href="/kin"', page)
+        r, kp = self.req("GET", "/kin", cookie=sid)
+        self.assertIn("bravo", kp)
+        r, _ = self.req("POST", "/do", {"action": "kin-ask", "member": "100.64.0.99", "ask": "heal", "csrf": csrf}, cookie=sid)
+        self.assertEqual(r.status, 400)
+        r, _ = self.req("POST", "/do", {"action": "kin-ask", "member": "100.64.0.11", "ask": "reboot", "csrf": csrf}, cookie=sid)
+        self.assertEqual(r.status, 400)
+        self.assertEqual(os.listdir(self.p.queue), [])
+        r, _ = self.req("POST", "/do", {"action": "kin-ask", "member": "100.64.0.11", "ask": "heal", "back": "kin",
+                                        "csrf": csrf}, cookie=sid)
+        self.assertEqual(r.getheader("Location"), "/kin?asked=kin-ask")
+        req = json.load(open(os.path.join(self.p.queue, os.listdir(self.p.queue)[0])))
+        self.assertEqual((req["action"], req["member"], req["ask"]), ("kin-ask", "100.64.0.11", "heal"))

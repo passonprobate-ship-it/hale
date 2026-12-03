@@ -397,6 +397,8 @@ members = web1.example-tailnet.ts.net, web2.example-tailnet.ts.net
 ## 11. Kin — machines watching each other
 
 - **Watching only.** No kin member can change, upgrade or log into another. A machine that is hacked gains nothing over the others.
+  The one exception is opt-in (0.10.1): a machine may let its kin *ask* it to press its own buttons (`[kin] accept`, see below);
+  it decides, it acts, and the worst a hacked member can do is the same as a person pressing heal or refresh.
 - **Status note.** Each machine publishes a small JSON note, signed with an HMAC using the key the kin shares. It holds the name, Hale version, time of the last run, the result, how far behind the machine is, whether something is stuck waiting for a human, and the versions that failed here.
     - Hale serves it with a tiny built-in HTTP server on the Tailscale address only (port 8765); nothing new is exposed to the internet.
 - **Checking.** Every hour each member reads the others' notes.
@@ -430,6 +432,18 @@ members = web1.example-tailnet.ts.net, web2.example-tailnet.ts.net
   each way between a home Pi and a US VPS, clock offset 0 s.
 - **Proven:** unsigned, wrong-key, stale-time, reused-nonce requests and non-member addresses refused; port closed on
   the public IP; a stopped note -> one "gone quiet" mail after the limit, no repeat, one all-clear.
+
+**Asks (0.10.1): the kin overview's buttons.** The panel's `/kin` page shows every member from its last note
+(state, Hale version, last run, what needs a person, what is waiting, latency) and offers, per member, only the
+buttons that member says it accepts. A press goes into this machine's panel queue; root signs an *ask*
+(`t`, a one-time nonce, the action and our name, HMAC with the kin key under its own `hale-kin-ask|` prefix, so a
+note signature can never pass as an ask) and POSTs it to the member's kin server at `/hale/ask`. The member checks
+it like a note request (member address, signature, 5 minutes, nonce never reused), then checks the action against
+its own `[kin] accept` (any of `heal, security, refresh, run`; **default: none**). An accepted ask becomes a file in
+`/var/lib/hale-kin/asks/` (the only place the sandboxed kin server may write, at most 20); the member's root
+`hale panel take` treats it as untrusted data like a panel request: deleted whatever it holds, only accepted
+actions, the same rate limits, a `panel` ledger entry naming the asker. The signed reply echoes the nonce. An ask
+can never carry a panel-only request (`kin-ask`, `kin-check`), so asks don't chain from machine to machine.
 
 ## 12. Self-update
 
@@ -547,5 +561,6 @@ Security, in layers (assume the network, a browser tab, or the panel process its
 | Acting | `hale-panel-queue.path` starts `hale panel take` (root): each file is untrusted data and is deleted whatever it holds; only the four actions, each rate-limited (run and security: 10 min, heal: 2 min), started as their own systemd units; every request (done or refused) goes in the ledger with the client's address |
 
 So a stolen token, or a compromised panel process, can press the same four buttons a person can, and nothing else.
+With a `[kin]`, a second page, `/kin`, shows every member and the buttons each accepts (section 11, "Asks").
 Commands: `hale panel` (where it is, whether it runs), `hale panel token [--new]`, `hale panel publish`.
 

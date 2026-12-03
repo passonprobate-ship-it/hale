@@ -32,6 +32,7 @@ import socketserver
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -45,6 +46,10 @@ BAD_DAYS = 7
 BAD_MAX = 20             # bad-news entries accepted per member
 NOTE_DIR = "/var/lib/hale-kin"
 NOTE_FILE = os.path.join(NOTE_DIR, "note.json")
+ASK_DIR = os.path.join(NOTE_DIR, "asks")   # the kin server drops accepted asks here; root (hale panel take) acts
+ASK_PATH = "/hale/ask"
+ASK_ACTIONS = ("run", "security", "heal", "refresh")
+ASK_NAME = re.compile(r"^[0-9]{10,13}-[0-9a-f]{16}\.json$")
 SERVE_USER = "hale-kin"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
 EMAIL_RE = re.compile(r"^[^@\s,<>\"']{1,64}@[A-Za-z0-9.-]{1,190}$")
@@ -61,6 +66,43 @@ def sign(key, body):
 
 def sign_request(key, t, nonce):
     return hmac.new(key, ("hale-kin-read|%d|%s" % (t, nonce)).encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def accepted(cfg):
+    """What this machine lets its kin ask for ([kin] accept): a subset of the four panel actions. Default none."""
+    return [a for a in (x.strip().lower() for x in (cfg.get("kin", "accept") or "").split(",")) if a in ASK_ACTIONS]
+
+
+def sign_ask(key, payload):
+    return hmac.new(key, b"hale-kin-ask|" + _canon(payload), hashlib.sha256).hexdigest()
+
+
+def check_ask(key, req, accept, seen, now=None):
+    """The kin server's check of an ask (another member asking this one to press a button).
+    Returns the payload, or raises ValueError saying why it is refused. `seen` maps nonce -> time."""
+    if not isinstance(req, dict) or not isinstance(req.get("s"), str):
+        raise ValueError("unsigned ask")
+    payload = {k: req.get(k) for k in ("t", "n", "action", "from")}
+    if not hmac.compare_digest(sign_ask(key, payload), req["s"]):
+        raise ValueError("bad ask signature")
+    now = now if now is not None else time.time()
+    if not isinstance(payload["t"], int) or abs(now - payload["t"]) > SKEW:
+        raise ValueError("ask time is more than 5 minutes off our clock")
+    if not isinstance(payload["n"], str) or not re.match(r"^[0-9a-f]{32}$", payload["n"]):
+        raise ValueError("bad ask nonce")
+    if not isinstance(payload["from"], str) or not NAME_RE.match(payload["from"]):
+        raise ValueError("bad asker name")
+    if payload["action"] not in ASK_ACTIONS:
+        raise ValueError("not an action anyone can ask for")
+    if payload["action"] not in accept:
+        raise ValueError("this machine does not accept %s from its kin ([kin] accept)" % payload["action"])
+    for n, ts in list(seen.items()):
+        if now - ts > 2 * SKEW:
+            del seen[n]
+    if payload["n"] in seen or len(seen) > 10000:
+        raise ValueError("ask nonce reused")
+    seen[payload["n"]] = now
+    return payload
 
 
 def verify(key, note, kin_name, now=None, nonce=None):
@@ -160,6 +202,9 @@ class Kin(object):
             "outbox": len(outbox),
             "bad": bad_from_ledger(entries, now=now),
             "sent": sent,
+            "accepts": accepted(self.cfg),
+            "panel": self.cfg.getint("panel", "port", 8766) if self.cfg.getbool("panel", "enabled", False) else None,
+            "units": [{"id": u.get("id"), "action": u.get("action")} for u in (st.get("units") or [])[:20]],
         }
 
     def publish(self):
@@ -224,6 +269,7 @@ class Kin(object):
         seen_lock = threading.Lock()
         slots = threading.BoundedSemaphore(4)
         allowed = self.allowed_peers()
+        accept = accepted(self.cfg)
 
         def refuse(handler, code, why):
             sys.stderr.write("hale kin: refused %s: %s\n" % (handler.client_address[0], why))
@@ -283,6 +329,57 @@ class Kin(object):
                 self.end_headers()
                 self.wfile.write(data)
 
+            def do_POST(self):
+                if not slots.acquire(blocking=False):
+                    self.send_error(503)
+                    return
+                try:
+                    self._post()
+                finally:
+                    slots.release()
+
+            def _post(self):
+                peer = self.client_address[0]
+                if peer not in allowed:
+                    return refuse(self, 403, "not a kin member address")
+                if urllib.parse.urlsplit(self.path).path != ASK_PATH:
+                    return refuse(self, 404, "path %s" % clean(self.path, 60))
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    n = -1
+                if n < 0 or n > 2048:
+                    return refuse(self, 413, "ask too big")
+                try:
+                    req = json.loads(self.rfile.read(n).decode("utf-8"))
+                    with seen_lock:
+                        payload = check_ask(key, req, accept, seen)
+                except (ValueError, UnicodeDecodeError) as e:
+                    return refuse(self, 403, clean(e, 120))
+                try:
+                    names = [x for x in os.listdir(ASK_DIR) if ASK_NAME.match(x)]
+                    if len(names) >= 20:
+                        return refuse(self, 503, "too many asks waiting")
+                    fn = os.path.join(ASK_DIR, "%d-%s.json" % (int(time.time() * 1000), os.urandom(8).hex()))
+                    fd = os.open(fn, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
+                    with os.fdopen(fd, "w") as f:
+                        json.dump({"action": payload["action"], "from": peer, "asker": payload["from"],
+                                   "time": util.iso(util.now_utc())}, f)
+                except OSError as e:
+                    sys.stderr.write("hale kin: could not queue an ask: %s\n" % e)
+                    self.send_error(503)
+                    return
+                sys.stderr.write("hale kin: %s (%s) asked for %s: queued\n" % (peer, payload["from"], payload["action"]))
+                body = {"kin": kin.name, "name": kin.cfg.name, "time": util.iso(util.now_utc()), "nonce": payload["n"],
+                        "queued": payload["action"]}
+                data = json.dumps({"body": body, "sig": sign(key, body)}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+
             def log_message(self, fmt, *args):
                 pass
 
@@ -323,6 +420,28 @@ class Kin(object):
         ms = int((time.time() - start) * 1000)
         body = verify(key, note, self.name, nonce=nonce)
         return body, {"ms": ms, "clock_offset_s": int((_ts(body.get("time")) or start) - (start + ms / 2000.0))}
+
+    def ask(self, member, action, timeout=15):
+        """Ask another member to press one of its buttons. Returns its signed answer's body, or raises."""
+        if member not in self.members:
+            raise ValueError("%s is not a member of this kin" % clean(member, 60))
+        if action not in ASK_ACTIONS:
+            raise ValueError("not an action anyone can ask for")
+        key = self.key()
+        payload = {"t": int(time.time()), "n": os.urandom(16).hex(), "action": action, "from": self.cfg.name}
+        data = json.dumps(dict(payload, s=sign_ask(key, payload))).encode("utf-8")
+        host = member if member.count(":") == 1 else "%s:%d" % (member, self.port)
+        req = urllib.request.Request("http://%s%s" % (host, ASK_PATH), data=data, method="POST",
+                                     headers={"Content-Type": "application/json", "User-Agent": "hale/%s" % util.HALE_VERSION})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                reply = json.loads(r.read(65536).decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            raise ValueError("%s refused (HTTP %s; its journal says why: journalctl -u hale-kin)" % (clean(member, 60), e.code))
+        body = verify(key, reply, self.name, nonce=payload["n"])
+        if body.get("queued") != action:
+            raise ValueError("%s did not queue %s" % (clean(member, 60), action))
+        return body
 
     def check(self, log=None, send=True, fetch=None, now=None):
         """The hourly look at the others. Returns a list of what it found, for `hale kin`."""

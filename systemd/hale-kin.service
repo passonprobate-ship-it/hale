@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 # Unprivileged: root jobs write /var/lib/hale-kin/note.json; this only signs and serves it,
-# to kin member addresses, for signed requests.
+# to kin member addresses, for signed requests. Signed asks it accepts become files root acts on.
 User=hale-kin
 Group=hale-kin
 ExecStart=/usr/local/bin/hale kin serve
@@ -27,6 +27,8 @@ RestrictNamespaces=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
+# accepted asks (signed button presses from kin members, only those [kin] accept allows) go here
+ReadWritePaths=/var/lib/hale-kin/asks
 MemoryMax=96M
 TasksMax=32
 

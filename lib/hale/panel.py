@@ -51,7 +51,13 @@ ACTIONS = {
     "heal": ("hale-heal.service", 120, "Heal"),
     "refresh": (None, 20, "Refresh"),
 }
+# Panel-only extras (not on the main page's button row)
+EXTRA = {
+    "kin-check": ("hale-kin-check.service", 60, "Check the kin now"),
+}
 ACTION_SAID = {
+    "kin-check": "Asked Hale to read every kin member's note now. This page updates in a few seconds.",
+    "kin-ask": "Sent. The member checks the request itself, then does it if it accepts that from its kin.",
     "run": "Asked Hale to run now. It upgrades one tested step at a time and never reboots from here.",
     "security": "Asked Hale for the security updates. They start within a minute.",
     "heal": "Asked Hale to heal. Failed services, full disks and the like get looked at now.",
@@ -60,8 +66,10 @@ ACTION_SAID = {
 
 
 class Paths(object):
-    def __init__(self, base=PANEL_DIR, token_file=TOKEN_FILE):
+    def __init__(self, base=PANEL_DIR, token_file=TOKEN_FILE, kin_asks=None):
+        from . import kin
         self.base = base
+        self.kin_asks = kin_asks or kin.ASK_DIR
         self.token_file = token_file
         self.snapshot = os.path.join(base, "snapshot.json")
         self.serve_conf = os.path.join(base, "serve.json")
@@ -114,9 +122,44 @@ def snapshot_data(cfg):
     m = re.match(r"^@(\d+)", (out or "").strip())
     if rc == 0 and m:   # heal runs every 15 minutes after its last run (a monotonic timer)
         d["next_heal"] = util.iso(util.datetime.datetime.fromtimestamp(int(m.group(1)) + 900, util.datetime.timezone.utc))
+    d["kin_view"] = kin_view(cfg)
     d["host"] = cfg.name
     d["published"] = util.iso(util.now_utc())
     return d
+
+
+def kin_view(cfg):
+    """Every member as this machine last saw it: our own config says who and where; notes are data (cleaned)."""
+    from . import kin as kinmod
+    k = kinmod.Kin(cfg)
+    if not k.configured:
+        return None
+    st = k.load()
+    c = kinmod.clean
+    out = {"name": c(k.name, 60), "checked": st.get("checked"), "quiet_s": k.quiet, "members": []}
+    for m in k.members:
+        rec = (st.get("members") or {}).get(m, {})
+        if rec.get("self"):
+            continue
+        b = rec.get("note") if isinstance(rec.get("note"), dict) else {}
+        lr = b.get("last_run") if isinstance(b.get("last_run"), dict) else {}
+        summ = b.get("summary") if isinstance(b.get("summary"), dict) else {}
+        port = b.get("panel")
+        out["members"].append({
+            "address": m, "name": c(rec.get("name") or "", 60), "last_seen": c(rec.get("last_seen"), 25),
+            "error": c(rec.get("error"), 160) if rec.get("error") else None, "fails_in_a_row": int(rec.get("fails_in_a_row") or 0),
+            "ms": rec.get("ms") if isinstance(rec.get("ms"), int) else None,
+            "version": c(b.get("version"), 20), "mode": c(b.get("mode"), 12), "alive": c(b.get("alive"), 25),
+            "last_run": {"time": c(lr.get("time"), 25), "result": c(lr.get("result"), 20)} if lr else None,
+            "overall": c(summ.get("overall"), 20),
+            "open": [{"title": c(o.get("title"), 140), "since": c(o.get("since"), 25)}
+                     for o in (b.get("open") or [])[:12] if isinstance(o, dict)],
+            "outbox": b.get("outbox") if isinstance(b.get("outbox"), int) else 0,
+            "waiting": len([u for u in (b.get("units") or [])[:20] if isinstance(u, dict) and u.get("action") in ("auto", "email")]),
+            "accepts": [a for a in (b.get("accepts") or [])[:8] if a in kinmod.ASK_ACTIONS],
+            "panel": port if isinstance(port, int) and 0 < port < 65536 else None,
+        })
+    return out
 
 
 def publish(cfg, paths=None, force=False):
@@ -172,14 +215,39 @@ def make_token(paths=None, new=False):
     return tok
 
 
-def take(cfg, paths=None, start=None, ledger=None, now=None):
-    """Root: act on the queued requests. Every file is untrusted data and is removed, whatever it holds."""
+def _read_request(full, name, pattern):
+    """One queued file: untrusted data. Returns the dict or None; the file is removed whatever it holds."""
+    req = None
+    try:
+        fd = os.open(full, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            info = os.fstat(fd)
+            if pattern.match(name) and (info.st_mode & 0o170000) == 0o100000 and info.st_size <= 1024:
+                req = json.loads(os.read(fd, 1024).decode("utf-8"))
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, UnicodeDecodeError):
+        req = None
+    try:
+        os.unlink(full)
+    except OSError:
+        pass
+    return req if isinstance(req, dict) else None
+
+
+def take(cfg, paths=None, start=None, ledger=None, now=None, ask=None):
+    """Root: act on the queued requests, the panel's and the kin's. Every file is untrusted data and is
+    removed, whatever it holds. Only fixed actions, each rate-limited, each in the ledger."""
+    from . import kin as kinmod
     p = paths or Paths()
     now = now if now is not None else time.time()
     if start is None:
         def start(unit):
             rc, _, err = util.run(["systemctl", "start", "--no-block", unit], timeout=30)
             return rc == 0, (err or "").strip()[-200:]
+    if ask is None:
+        def ask(member, action):
+            kinmod.Kin(cfg).ask(member, action)
     if ledger is None:
         from .ledger import Ledger
         ledger = Ledger(cfg.state_dir())
@@ -187,49 +255,67 @@ def take(cfg, paths=None, start=None, ledger=None, now=None):
     st = util.load_json(state_path, {}) or {}
     last = st.get("last", {})
     done = []
-    try:
-        names = sorted(os.listdir(p.queue))
-    except OSError:
-        names = []
     refresh = False
-    for name in names[:MAX_QUEUE * 2]:
-        full = os.path.join(p.queue, name)
-        req = None
-        try:
-            fd = os.open(full, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-            try:
-                info = os.fstat(fd)
-                if QUEUE_NAME.match(name) and (info.st_mode & 0o170000) == 0o100000 and info.st_size <= 1024:
-                    req = json.loads(os.read(fd, 1024).decode("utf-8"))
-            finally:
-                os.close(fd)
-        except (OSError, ValueError, UnicodeDecodeError):
-            req = None
-        try:
-            os.unlink(full)
-        except OSError:
-            pass
-        action = req.get("action") if isinstance(req, dict) else None
-        by = req.get("from") if isinstance(req, dict) else None
-        by = by if isinstance(by, str) and re.match(r"^[0-9a-fA-F:.]{2,45}$", by) else "?"
-        if action not in ACTIONS:
-            ledger.add("panel", action="?", ok=False, why="not a panel action", by=by, what="refused: not a panel action (from %s)" % by)
-            done.append(("?", False, "not a panel action"))
-            continue
-        unit, gap, _ = ACTIONS[action]
-        if now - float(last.get(action, 0)) < gap:
-            why = "asked again within %d s" % gap
-            ledger.add("panel", action=action, ok=False, why=why, by=by, what="%s refused: %s (from %s)" % (action, why, by))
-            done.append((action, False, why))
-            continue
-        last[action] = now
-        if unit:
-            ok, err = start(unit)
-            why = "started %s" % unit if ok else "could not start %s: %s" % (unit, err)
-        else:
-            ok, why, refresh = True, "fresh snapshot", True
-        ledger.add("panel", action=action, ok=ok, why=why, by=by, what="%s: %s (from %s)" % (action, why, by))
+    accept = kinmod.accepted(cfg)
+    members = kinmod.Kin(cfg).members
+
+    def note(action, ok, why, by):
+        ledger.add("panel", action=action, ok=ok, why=why, by=by,
+                   what="%s%s: %s (from %s)" % (action, "" if ok else " refused", why, by))
         done.append((action, ok, why))
+
+    def limited(key, gap):
+        if now - float(last.get(key, 0)) < gap:
+            return True
+        last[key] = now
+        return False
+
+    jobs = []
+    for d, pattern, source in ((p.queue, QUEUE_NAME, "panel"), (p.kin_asks, kinmod.ASK_NAME, "kin")):
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            names = []
+        for name in names[:MAX_QUEUE * 2]:
+            jobs.append((source, _read_request(os.path.join(d, name), name, pattern)))
+    for source, req in jobs:
+        req = req or {}
+        action = req.get("action")
+        by = req.get("from")
+        by = by if isinstance(by, str) and re.match(r"^[0-9a-fA-F:.]{2,45}$", by) else "?"
+        if source == "kin":
+            asker = kinmod.clean(req.get("asker"), 40) or "?"
+            by = "kin %s at %s" % (asker, by)
+            if action not in accept:
+                note(str(action)[:20] if action in kinmod.ASK_ACTIONS else "?", False,
+                     "this machine does not accept that from its kin", by)
+                continue
+        if action in ACTIONS or action in EXTRA:
+            unit, gap, _ = ACTIONS.get(action) or EXTRA[action]
+            if limited(action, gap):
+                note(action, False, "asked again within %d s" % gap, by)
+                continue
+            if unit:
+                ok, err = start(unit)
+                note(action, ok, "started %s" % unit if ok else "could not start %s: %s" % (unit, err), by)
+            else:
+                refresh = True
+                note(action, True, "fresh snapshot", by)
+        elif action == "kin-ask" and source == "panel":
+            member, what = req.get("member"), req.get("ask")
+            if member not in members or what not in kinmod.ASK_ACTIONS:
+                note("kin-ask", False, "not a member, or not an action", by)
+                continue
+            if limited("kin-ask|%s|%s" % (member, what), ACTIONS[what][1]):
+                note("kin-ask", False, "%s on %s asked again within %d s" % (what, member, ACTIONS[what][1]), by)
+                continue
+            try:
+                ask(member, what)
+                note("kin-ask", True, "%s asked of %s; it accepted" % (what, member), by)
+            except Exception as e:
+                note("kin-ask", False, "%s on %s: %s" % (what, member, kinmod.clean(e, 160)), by)
+        else:
+            note("?", False, "not a panel action", by)
     st["last"] = last
     try:
         util.write_json(state_path, st)
@@ -341,7 +427,7 @@ class State(object):
             self.sessions.pop(sid or "", None)
 
 
-def enqueue(paths, action, peer, now=None):
+def enqueue(paths, action, peer, now=None, extra=None):
     """The panel's one write: a small request file in the queue. Root decides what happens."""
     names = [n for n in os.listdir(paths.queue) if QUEUE_NAME.match(n)]
     if len(names) >= MAX_QUEUE:
@@ -350,7 +436,7 @@ def enqueue(paths, action, peer, now=None):
     name = "%d-%s.json" % (int(now * 1000), secrets.token_hex(8))
     fd = os.open(os.path.join(paths.queue, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
     with os.fdopen(fd, "w") as f:
-        json.dump({"action": action, "from": peer, "time": util.iso(util.now_utc())}, f)
+        json.dump(dict(extra or {}, action=action, **{"from": peer, "time": util.iso(util.now_utc())}), f)
     return name
 
 
@@ -458,18 +544,20 @@ def make_handler(paths, state, conf):
         def _get(self):
             u = urllib.parse.urlsplit(self.path)
             now = time.time()
-            if u.path != "/":
-                return self._send(404, render_message("Not here", "There is only one page. It's at /."))
+            if u.path not in ("/", "/kin"):
+                return self._send(404, render_message("Not here", "The pages are / and /kin."))
             s = state.session(self._cookie(), now)
             if not s:
                 return self._send(200, render_login(has_token=bool(state.token_hash()), host=conf.get("host")))
             snap = util.load_json(paths.snapshot) or {}
             q = urllib.parse.parse_qs(u.query)
             flash = None
-            if q.get("asked", [""])[0] in ACTIONS:
+            if q.get("asked", [""])[0] in ACTION_SAID:
                 flash = ("ok", ACTION_SAID[q["asked"][0]])
             elif q.get("busy"):
                 flash = ("bad", "Hale already has enough requests waiting. Give it a minute.")
+            if u.path == "/kin":
+                return self._send(200, render_kin(snap, s["csrf"], flash=flash, now=now))
             self._send(200, render_panel(snap, s["csrf"], flash=flash, now=now))
 
         def _post(self):
@@ -505,15 +593,25 @@ def make_handler(paths, state, conf):
                 return self._redirect("/", [("Set-Cookie", "hale_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")])
             if u.path == "/do":
                 action = form.get("action")
-                if action not in ACTIONS:
+                back = "/kin" if form.get("back") == "kin" else "/"
+                extra = None
+                if action == "kin-ask":
+                    from . import kin as kinmod
+                    view = (util.load_json(paths.snapshot) or {}).get("kin_view") or {}
+                    members = [m.get("address") for m in view.get("members") or []]
+                    if form.get("member") not in members or form.get("ask") not in kinmod.ASK_ACTIONS:
+                        return self.send_error(400)
+                    extra = {"member": form["member"], "ask": form["ask"]}
+                elif action not in ACTIONS and action not in EXTRA:
                     return self.send_error(400)
                 try:
-                    enqueue(paths, action, peer, now)
+                    enqueue(paths, action, peer, now, extra=extra)
                 except OSError as e:
                     sys.stderr.write("hale panel: could not queue %s: %s\n" % (action, e))
-                    return self._redirect("/?busy=1")
-                sys.stderr.write("hale panel: %s asked for %s\n" % (peer, action))
-                return self._redirect("/?asked=" + action)
+                    return self._redirect(back + "?busy=1")
+                sys.stderr.write("hale panel: %s asked for %s%s\n" % (
+                    peer, action, " (%s on %s)" % (extra["ask"], extra["member"]) if extra else ""))
+                return self._redirect(back + "?asked=" + action)
             return self.send_error(404)
 
         def log_message(self, fmt, *args):
@@ -908,7 +1006,7 @@ def render_panel(snap, csrf, flash=None, now=None):
 
     body = (
         '<div class="wrap">'
-        '<header class="top rise"><div class="mark"><b>Hal<i>e</i></b><span class="label">panel</span></div>'
+        '<header class="top rise"><div class="mark"><b>Hal<i>e</i></b>%s</div>'
         '<div class="chips">%s</div></header>'
         '<section class="vital rise" style="--i:1"><div class="host">%s</div>'
         '<h1 class="state">%s</h1><p class="say">%s</p>%s<div class="stats">%s</div></section>'
@@ -926,11 +1024,11 @@ def render_panel(snap, csrf, flash=None, now=None):
         '<form method="post" action="/logout"><input type="hidden" name="csrf" value="%s">'
         '<button type="submit">sign out</button></form></footer>'
         '</div>') % (
-        "".join(chips), E(str(host)), head, E(say), _beat_svg(tone), stats, fl,
+        _nav("this", bool(snap.get("kin_view"))), "".join(chips), E(str(host)), head, E(say), _beat_svg(tone), stats, fl,
         len(alerts), needs, "".join(btns), len([u for u in units if u.get("action") in ("auto", "email")]), wait,
         kin_html, shield_html, book_html,
         E(str(snap.get("version") or "")), ago(published, now), REPO_URL, E(csrf))
-    page = _page("Hale · %s" % host, body, tone)
+    page = _page("Hale · %s" % host, body, tone).replace("</style>", KIN_CSS + "</style>", 1)
     # the page refreshes itself (no scripts): a meta refresh every minute
     return page.replace("<meta name=\"robots\"", "<meta http-equiv=\"refresh\" content=\"60\"><meta name=\"robots\"", 1)
 
@@ -939,3 +1037,168 @@ def _iso_guess(s):
     """systemd prints 'Wed 2026-12-03 15:30:00 UTC'; make it ISO if we can (UTC zones only), else keep it."""
     m = re.search(r"(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) (UTC|GMT)", s or "")
     return "%sT%sZ" % (m.group(1), m.group(2)) if m else s
+
+
+# ---------------------------------------------------------------- the kin overview
+
+KIN_CSS = """
+nav.tabs{display:flex;gap:4px;margin-left:10px}
+nav.tabs a{font:600 11px/1 var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--dim);text-decoration:none;
+  padding:7px 10px;border-radius:999px;border:1px solid transparent}
+nav.tabs a.on{color:var(--paper);border-color:var(--edge);background:rgba(12,23,20,.6)}
+nav.tabs a:hover{color:var(--paper)}
+.members{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:18px}
+.member{position:relative;border:1px solid var(--edge);border-radius:20px;padding:22px 22px 18px;overflow:hidden;
+  background:linear-gradient(165deg,rgba(26,46,39,.8),rgba(12,23,20,.75));--tone:var(--well)}
+.member:before{content:"";position:absolute;left:0;right:0;top:0;height:3px;background:var(--tone);
+  box-shadow:0 0 18px var(--tone)}
+.member.t-wait{--tone:var(--wait)} .member.t-need{--tone:var(--need)} .member.t-work{--tone:var(--work)}
+.member .nm{font:italic 400 30px/1.05 var(--serif);margin:6px 0 2px}
+.member .ad{font:12px/1.4 var(--mono);color:var(--dim)}
+.member .hd{font:italic 400 20px/1.2 var(--serif);color:var(--tone);margin-top:10px}
+.member .beat{height:54px;margin:6px 0 4px}
+.member .beat .trace{stroke-width:2}
+.facts{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;margin:10px 0 4px;font:12px/1.5 var(--mono)}
+.facts dt{color:var(--dim);text-transform:uppercase;letter-spacing:.12em;font-size:10px;padding-top:2px}
+.facts dd{margin:0;color:var(--paper-2)}
+.member .items li{padding:8px 0}
+.member .items .t{font-size:15px}
+.mini{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.mini form{margin:0}
+.mini button{width:auto;padding:9px 12px;border-radius:10px;gap:0}
+.mini button .b{font-size:11px}
+.mini a.go{font:600 11px/1 var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--paper-2);text-decoration:none;
+  padding:10px 12px;border-radius:10px;border:1px dashed var(--edge)}
+.mini a.go:hover{color:var(--paper);border-color:var(--tone)}
+.note{font:12px/1.5 var(--mono);color:var(--dim);margin-top:12px}
+.hero-k{display:flex;justify-content:space-between;align-items:flex-end;gap:18px;flex-wrap:wrap}
+.hero-k form{margin:0}
+.roll{display:flex;gap:10px;margin-top:14px;flex-wrap:wrap}
+.roll span{display:inline-flex;align-items:center;gap:8px;font:12px/1 var(--mono);color:var(--paper-2);
+  padding:7px 10px;border-radius:999px;border:1px solid var(--edge);background:rgba(12,23,20,.5)}
+.roll i{width:8px;height:8px;border-radius:50%;background:var(--c);box-shadow:0 0 8px var(--c)}
+"""
+
+
+def _nav(on, has_kin):
+    if not has_kin:
+        return '<span class="label">panel</span>'
+    return ('<nav class="tabs"><a href="/"%s>this machine</a><a href="/kin"%s>kin</a></nav>' % (
+        ' class="on"' if on == "this" else "", ' class="on"' if on == "kin" else ""))
+
+
+def member_tone(m, now, quiet_s):
+    seen = _ts(m.get("last_seen"))
+    if not seen or now - seen > quiet_s:
+        return "need", "Gone quiet."
+    if m.get("open"):
+        n = len(m["open"])
+        return "need", "Needs you (%d)." % n
+    if m.get("fails_in_a_row"):
+        return "wait", "Not answering lately."
+    lr = m.get("last_run") or {}
+    if lr.get("result") not in (None, "", "ok"):
+        return "wait", "Last run %s." % lr.get("result")
+    if m.get("waiting"):
+        return "wait", "Updates waiting."
+    return "well", "Hale and hearty."
+
+
+def _member_card(m, csrf, now, quiet_s, i):
+    tone, head = member_tone(m, now, quiet_s)
+    lr = m.get("last_run") or {}
+    facts = [("hale", "%s · mode %s" % (m.get("version") or "?", m.get("mode") or "?")),
+             ("last run", "%s %s" % (ago(lr.get("time"), now), lr.get("result") or "") if lr else "never"),
+             ("seen", "%s%s" % (ago(m.get("last_seen"), now), " · %d ms" % m["ms"] if m.get("ms") else "")),
+             ("waiting", "%d step%s" % (m.get("waiting", 0), "" if m.get("waiting") == 1 else "s"))]
+    if m.get("outbox"):
+        facts.append(("outbox", "%d mail stuck" % m["outbox"]))
+    if m.get("error") and m.get("fails_in_a_row"):
+        facts.append(("error", m["error"]))
+    dl = "".join("<dt>%s</dt><dd>%s</dd>" % (E(k), E(str(v))) for k, v in facts)
+    opn = "".join('<li><span class="dot need-c"></span><div><div class="t">%s</div><div class="m">since %s</div></div></li>' % (
+        E(o.get("title") or ""), ago(o.get("since"), now)) for o in m.get("open") or [])
+    btns = []
+    for a in ("heal", "security", "refresh", "run"):
+        if a in (m.get("accepts") or []):
+            btns.append('<form method="post" action="/do"><input type="hidden" name="csrf" value="%s">'
+                        '<input type="hidden" name="action" value="kin-ask"><input type="hidden" name="back" value="kin">'
+                        '<input type="hidden" name="member" value="%s"><input type="hidden" name="ask" value="%s">'
+                        '<button type="submit"%s><span class="b">%s</span></button></form>' % (
+                            E(csrf), E(m["address"]), a, ' class="primary"' if a == "run" else "", E(ACTIONS[a][2])))
+    if m.get("panel"):
+        host = m["address"] if ":" not in m["address"] else "[%s]" % m["address"]
+        btns.append('<a class="go" href="http://%s:%d/" rel="noopener noreferrer">its panel &#8599;</a>' % (E(host), m["panel"]))
+    tail = ('<div class="mini">%s</div>' % "".join(btns)) if btns else ""
+    if not m.get("accepts"):
+        tail += '<p class="note">It accepts no buttons from its kin. To allow some, on it: [kin] accept = heal, security, refresh, run</p>'
+    return ('<article class="member t-%s rise" style="--i:%d"><div class="label">kin member</div>'
+            '<div class="nm">%s</div><div class="ad">%s</div><div class="hd">%s</div>%s<dl class="facts">%s</dl>%s%s</article>' % (
+                tone, i, E(m.get("name") or m["address"]), E(m["address"]), E(head), _beat_svg(tone), dl,
+                '<ul class="items">%s</ul>' % opn if opn else "", tail))
+
+
+def _self_card(snap, now, i):
+    tone, head_html, _ = classify(snap)
+    head = re.sub(r"<[^>]+>", "", head_html)
+    lr = snap.get("last_run") or {}
+    units = [u for u in snap.get("units") or [] if u.get("action") in ("auto", "email")]
+    facts = [("hale", "%s · mode %s" % (snap.get("version") or "?", snap.get("mode") or "?")),
+             ("last run", "%s %s" % (ago(lr.get("time"), now), lr.get("result") or "") if lr else "never"),
+             ("facts", ago(snap.get("published"), now)),
+             ("waiting", "%d step%s" % (len(units), "" if len(units) == 1 else "s"))]
+    dl = "".join("<dt>%s</dt><dd>%s</dd>" % (E(k), E(str(v))) for k, v in facts)
+    opn = "".join('<li><span class="dot need-c"></span><div><div class="t">%s</div></div></li>' % E(str(a.get("title") or ""))
+                  for a in (snap.get("open_alerts") or [])[:8])
+    return ('<article class="member t-%s rise" style="--i:%d"><div class="label">this machine</div>'
+            '<div class="nm">%s</div><div class="ad">serving this page</div><div class="hd">%s</div>%s<dl class="facts">%s</dl>%s'
+            '<div class="mini"><a class="go" href="/">its panel &#8594;</a></div></article>' % (
+                tone, i, E(str(snap.get("host") or "this machine")), E(head), _beat_svg(tone), dl,
+                '<ul class="items">%s</ul>' % opn if opn else ""))
+
+
+def render_kin(snap, csrf, flash=None, now=None):
+    now = now if now is not None else time.time()
+    view = snap.get("kin_view")
+    host = snap.get("host") or "this server"
+    if not view:
+        body = ('<div class="wrap"><header class="top"><div class="mark"><b>Hal<i>e</i></b>%s</div></header>'
+                '<section class="vital"><h1 class="state">No <em>kin</em>.</h1><p class="say">This machine is not in a kin '
+                '(no [kin] section in /etc/hale/hale.conf). It looks after itself; the weekly all-clear email is its '
+                'heartbeat.</p></section></div>') % _nav("kin", True)
+        return _page("Hale · kin", body, "well").replace("</style>", KIN_CSS + "</style>", 1)
+    quiet_s = view.get("quiet_s") or 36 * 3600
+    members = view.get("members") or []
+    tones = [classify(snap)[0]] + [member_tone(m, now, quiet_s)[0] for m in members]
+    n_need, n_wait = tones.count("need"), tones.count("wait")
+    if n_need:
+        tone, head, say = "need", "%s need%s <em>you</em>." % (
+            "One" if n_need == 1 else str(n_need), "s" if n_need == 1 else ""), "Each card says what, and what to do."
+    elif n_wait:
+        tone, head, say = "wait", "All <em>answering</em>.", "Some have updates waiting; Hale on each one installs them on its own schedule."
+    else:
+        tone, head, say = "well", "All <em>well</em>.", "Every machine is current, answering, and nothing needs you."
+    names = [("this machine" if i == 0 else (m.get("name") or m["address"]), t)
+             for i, (m, t) in enumerate(zip([{}] + members, tones))]
+    roll = "".join('<span style="--c:var(--%s)"><i></i>%s</span>' % (t, E(n)) for n, t in names)
+    cards = _self_card(snap, now, 3) + "".join(_member_card(m, csrf, now, quiet_s, 4 + i) for i, m in enumerate(members))
+    fl = '<p class="flash%s">%s</p>' % (" bad" if flash[0] == "bad" else "", E(flash[1])) if flash else ""
+    check = ('<form method="post" action="/do"><input type="hidden" name="csrf" value="%s">'
+             '<input type="hidden" name="action" value="kin-check"><input type="hidden" name="back" value="kin">'
+             '<button type="submit"><span class="b">Check the kin now</span><span class="s">Last checked %s</span></button></form>' % (
+                 E(csrf), ago(view.get("checked"), now)))
+    body = (
+        '<div class="wrap">'
+        '<header class="top rise"><div class="mark"><b>Hal<i>e</i></b>%s</div>'
+        '<div class="chips"><span class="chip tone">kin %s</span><span class="chip">%d machines</span></div></header>'
+        '<section class="vital rise" style="--i:1"><div class="hero-k"><div><div class="host">the kin, seen from %s</div>'
+        '<h1 class="state">%s</h1><p class="say">%s Members only watch each other; a button here is a signed request '
+        'the member checks for itself.</p></div>%s</div>%s<div class="roll">%s</div></section>'
+        '%s<div class="members">%s</div>'
+        '<footer><span>Hale %s · <a href="%s" rel="noopener noreferrer">open source, MIT</a></span>'
+        '<form method="post" action="/logout"><input type="hidden" name="csrf" value="%s">'
+        '<button type="submit">sign out</button></form></footer></div>') % (
+        _nav("kin", True), E(view.get("name") or ""), len(members) + 1, E(str(host)), head, E(say), check,
+        _beat_svg(tone), roll, fl, cards, E(str(snap.get("version") or "")), REPO_URL, E(csrf))
+    page = _page("Hale · kin", body, tone).replace("</style>", KIN_CSS + "</style>", 1)
+    return page.replace("<meta name=\"robots\"", "<meta http-equiv=\"refresh\" content=\"60\"><meta name=\"robots\"", 1)

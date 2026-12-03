@@ -21,9 +21,11 @@ One copy runs on each server, with no central controller and nothing to sign up 
   backup copy on the SD card. It moves PostgreSQL clusters, rebuilds Python venvs, and puts vendor
   sources back.
 - **Kin (optional).** Machines watch each other over Tailscale and tell an admin when one goes quiet
-  or gets stuck. They only watch: a member can never change, upgrade, or log into another.
+  or gets stuck. They only watch: a member can never change, upgrade, or log into another. A machine can opt
+  in to being *asked* to press its own fixed buttons (heal, refresh...) from the kin overview page.
 - **A panel (optional).** A web page per machine on its Tailscale address: a heartbeat, what needs you,
-  what's waiting, the logbook, and four fixed buttons. Token login; the page itself can't do anything as root.
+  what's waiting, the logbook, and four fixed buttons, plus a kin overview. Token login; the page itself can't
+  do anything as root.
 - **Updates itself** from signed releases, after they have settled for 7 days, with a self-test and
   rollback.
 
