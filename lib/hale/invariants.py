@@ -168,18 +168,20 @@ class Checker(object):
             if not p or not p.get("installed"):
                 known.pop(n, None)          # removed: forget it
                 continue
-            if not any(srcs for srcs in (p.get("sources") or {}).values()):
+            # the vendor itself must still offer it: Ubuntu often carries an older build of the same package
+            # (gh 2.46 in universe beside cli.github.com's 2.106), which would hide a vendor source that is gone
+            if not any(srcs and inventory.origin_of(srcs)[0] == known[n] for srcs in (p.get("sources") or {}).values()):
                 orphans.setdefault(known[n], []).append(n)
         for origin, pk in sorted(orphans.items()):
             out.append(self._r("vendor-sources", origin, False,
-                               "%d package%s from %s no longer have a source to update from" % (
-                                   len(pk), "" if len(pk) == 1 else "s", origin),
-                               "These were installed from %s, but no enabled apt source offers them now:\n  %s\n\n"
+                               "%d package%s from %s no longer %s a source to update from" % (
+                                   len(pk), "" if len(pk) == 1 else "s", origin, "has" if len(pk) == 1 else "have"),
+                               "These were installed from %s, but no enabled apt source from %s offers them now:\n  %s\n\n"
                                "Risk: they never get updates (security ones included), and reports call them current "
                                "because apt has nothing newer to compare with.%s\n\nWhat to do:\n"
                                "  1. ls /etc/apt/sources.list.d/   (look for the %s source: missing, .disabled, or Enabled: no)\n"
                                "  2. Put it back for this Ubuntu release, then: sudo apt-get update && sudo hale report" % (
-                                   origin, ", ".join(pk[:20]) + (" ..." if len(pk) > 20 else ""),
+                                   origin, origin, ", ".join(pk[:20]) + (" ..." if len(pk) > 20 else ""),
                                    ("\n\nSource files switched off: " + ", ".join(left)) if left else "", origin)))
         if not out:
             out.append(self._r("vendor-sources", "all", True, "%d vendor packages, all with a source" % len(known)))

@@ -94,6 +94,24 @@ class VendorSources(Base):
         self.assertIn("download.docker.com", b[0]["title"])
         self.assertIn("docker-ce", b[0]["text"])
 
+    def test_an_older_ubuntu_build_does_not_hide_a_vendor_source_that_is_gone(self):
+        m = {"apt": {"packages": {"gh": {"version": "2.106.0", "origin": "cli.github.com"}}}}
+        both = """gh:
+  Installed: 2.106.0
+  Candidate: 2.106.0
+  Version table:
+ *** 2.106.0 500
+        500 https://cli.github.com/packages stable/main arm64 Packages
+        100 /var/lib/dpkg/status
+     2.46.0-4 500
+        500 http://ports.ubuntu.com/ubuntu-ports resolute/universe arm64 Packages
+"""
+        self.assertEqual(self.bad(self.c().vendor_sources(manifest=m, policy_text=both)), [])
+        gone = both.replace("        500 https://cli.github.com/packages stable/main arm64 Packages\n", "")
+        b = self.bad(self.c().vendor_sources(manifest=m, policy_text=gone))
+        self.assertEqual(len(b), 1)
+        self.assertIn("cli.github.com", b[0]["title"])
+
     def test_remembers_vendor_packages_after_the_manifest_forgets(self):
         # after the source went away a new inventory calls docker-ce "local": the memory still knows better
         c = self.c()
