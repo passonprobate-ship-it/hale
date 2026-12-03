@@ -13,6 +13,8 @@ One copy runs on each server, with no central controller and nothing to sign up 
   never done automatically.
 - **Heals what commonly breaks.** Failed services, full disks, expiring certificates, half-configured
   dpkg, the clock, vendor sources a release upgrade switched off, log rotation that fails every night.
+- **Checks itself for silently wrong states.** Seven invariants (a vendor package with no source, a timer that
+  stopped, a Run that never started, a service gone after a run, a venv on a missing Python, ...) every 15 minutes.
 - **Emails only when a person is needed.** You get plain-language mail that says what's wrong, what the
   risk is, and the exact commands to run, plus one short weekly all-clear.
 - **Shield.** Known flaws in app packages (OSV.dev, CISA KEV, EPSS), safe hardening it can undo, and a
@@ -69,6 +71,7 @@ hale plan                # dry run: the units Hale would run, in order, with the
 hale status [--json]     # last result
 sudo hale run            # upgrade; --now, --security-only, --only unit,unit, --no-reboot
 sudo hale rollback ID    # undo a kept unit
+sudo hale invariants      # the checks for silently wrong states, now
 hale ledger              # what Hale did
 sudo hale heal           # fix what commonly breaks; email what it can't (a 15-minute timer runs this)
 sudo hale heartbeat      # send the weekly all-clear now;   sudo hale mail-test   checks email

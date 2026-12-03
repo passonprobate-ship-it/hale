@@ -564,3 +564,27 @@ So a stolen token, or a compromised panel process, can press the same four butto
 With a `[kin]`, a second page, `/kin`, shows every member and the buttons each accepts (section 11, "Asks").
 Commands: `hale panel` (where it is, whether it runs), `hale panel token [--new]`, `hale panel publish`.
 
+
+## 19. Invariant checks — catching what is silently wrong
+
+Added in 0.11.0. The worst failures so far were not loud: a machine reported "all current" for a week while
+its vendor sources were switched off; a Run button did nothing because heal held the lock that second; a
+release upgrade set to automatic was planned for "the warning year, 2028". Each code path believed it had
+done its job. The invariant checks (`lib/hale/invariants.py`) look at the machine from outside those paths,
+every 15 minutes from heal, and say when something that must always be true isn't:
+
+| Check | Must be true | Looks at |
+|---|---|---|
+| vendor-sources | every package installed from a vendor repo still has an enabled source offering *some* version (NodeSource keeps only its latest build, so "the installed version is in the repo" would be a false alarm) | packages remembered from inventories (an inventory taken after the source went away calls them `local`), live `apt-cache policy` |
+| timers | each enabled Hale timer fired within twice its interval (+15 min); no Hale job is left `failed` (heal leaves `hale*` units alone, so nothing else would notice) | `systemctl show`; skipped while the machine has been up for less than the limit |
+| requested-run | when `hale-run-now.service` started (dashboard, panel, kin ask), a run began after it | the unit's start time, `run-start` in the ledger; judged 40 minutes on (it may wait 30 for the lock) |
+| self-update | `[update]` on means its timer is on, and a check succeeded in the last 3 days | `update.json` |
+| plan-policy | an `auto` step doesn't stay in the plan longer than the schedule allows (9 days weekly, 2 with `day = any`; only while `hale-run.timer` is on: with manual runs nothing was promised); with `release_upgrade = auto`, the plan doesn't put the release off for over 30 days | `status.json` units + `later`, first-seen times |
+| services-after-run | for 2 days after a run, every steady service that ran when it started still runs (`[heal] ignore_services` respected) | `run-services.json` (written by the engine at its baseline) |
+| venvs | every app venv's python exists and matches its `lib/pythonX.Y` (old copies named `-py312` / `-hale-py312` are skipped) | PM2 app folders, `[app:*]`, `[release] venv_dirs` |
+
+Rules: a check that can't tell (no data yet, just booted, apt unavailable) passes; it never guesses. A crashing
+check passes with "could not run" and never breaks heal. A failing check becomes a problem only after failing
+for 30 minutes without a break; then it goes in heal's single "needs you" mail (Alerts source `invariant`,
+so heal and invariants clear only their own keys). The weekly all-clear lists every check, `hale invariants`
+runs them now (mails nothing), `status --json` carries the last result and the panel shows an "Always true" card.

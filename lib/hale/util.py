@@ -9,7 +9,7 @@ import re
 import shutil
 import subprocess
 
-HALE_VERSION = "0.10.1"
+HALE_VERSION = "0.11.0"
 
 
 def run(cmd, timeout=60, env=None):

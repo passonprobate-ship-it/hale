@@ -89,7 +89,8 @@ class Run(object):
             util.write_json(os.path.join(self.state_dir, "status.json"), {
                 "server": self.cfg.name, "hale_version": util.HALE_VERSION, "generated_at": manifest["generated_at"],
                 "summary": compare.summarise(findings),
-                "units": [{"id": u["id"], "action": u["action"], "title": u["title"]} for u in plan["units"]]})
+                "units": [{"id": u["id"], "action": u["action"], "title": u["title"]} for u in plan["units"]],
+                "later": [str(x)[:300] for x in (plan.get("later") or [])[:30]]})
         except OSError:
             pass
 
@@ -169,6 +170,11 @@ class Run(object):
             self.notify_run(unhealthy=problems)
             return 6
         base = probes.baseline(self.cfg)
+        try:   # for the services-after-run invariant
+            util.write_json(os.path.join(self.state_dir, "run-services.json"),
+                            {"run": self.run_id, "time": util.iso(util.now_utc()), "services": base.get("services") or []})
+        except OSError:
+            pass
         bad = ["server test %s fails" % n for n, passed in base["tests"].items() if not passed]
         bad += ["%s config test fails" % k for k, passed in base["web_config"].items() if not passed]
         if bad:

@@ -230,7 +230,12 @@ class Alerts(object):
 def notify(cfg, source, problems, log=None):
     """Update the open problems for a source and mail the ones that are due, in ONE message."""
     alerts = Alerts(cfg)
-    to_mail, cleared = alerts.update(source, problems)
+    if isinstance(source, dict):       # several sources, one mail: {source: problems}
+        to_mail = []
+        for src, probs in source.items():
+            to_mail += alerts.update(src, probs)[0]
+    else:
+        to_mail, cleared = alerts.update(source, problems)
     if not to_mail:
         return False, "nothing due"
     if len(to_mail) == 1:
@@ -278,6 +283,12 @@ def heartbeat_text(cfg, report_text, ledger_entries, open_alerts, cleared):
         L.append("It rolled back %d that failed its tests: %s." % (len(rolled), ", ".join(rolled)))
     if cleared:
         L.append("Fixed since the last all-clear: " + "; ".join(c["title"] for c in cleared) + ".")
+    try:
+        from . import invariants
+        L.append("")
+        L += invariants.summary_lines(invariants.last_summary(cfg))
+    except Exception:
+        pass
     L.append("")
     L.append(report_text)
     return "\n".join(L)

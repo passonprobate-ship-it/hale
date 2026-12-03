@@ -101,6 +101,33 @@ def cmd_report(cfg, args):
     return 0
 
 
+def _invariants(cfg):
+    try:
+        from . import invariants
+        return invariants.last_summary(cfg)
+    except Exception:
+        return None
+
+
+def cmd_invariants(cfg, args):
+    """Run the invariant checks now and say what holds. Mails nothing (heal does, after the grace time)."""
+    from . import invariants
+    if os.geteuid() != 0:
+        print("hale invariants must run as root.")
+        return 2
+    c = invariants.Checker(cfg)
+    res = c.run_all()
+    _, summary = c.save(res)
+    if args.json:
+        print(json.dumps({"summary": summary, "results": res}, indent=1, sort_keys=True))
+    else:
+        print("\n".join(invariants.summary_lines(summary)))
+        for r in res:
+            if not r["ok"]:
+                print("\n" + r["title"] + "\n" + r["text"])
+    return 1 if any(not r["ok"] for r in res) else 0
+
+
 def status_data(cfg):
     """Everything a dashboard needs, in one JSON-able dict. Read-only."""
     from .ledger import Ledger
@@ -135,7 +162,8 @@ def status_data(cfg):
             "timers": timers, "running": running,
             "open_alerts": [{"key": k, "title": a.get("title"), "since": a.get("first_seen")} for k, a in sorted(alerts.items())],
             "recent": recent, "kin": _kin_status(cfg), "shield": _shield_status(cfg),
-            "panel": {"enabled": cfg.getbool("panel", "enabled", False), "port": cfg.getint("panel", "port", 8766)}}
+            "panel": {"enabled": cfg.getbool("panel", "enabled", False), "port": cfg.getint("panel", "port", 8766)},
+            "invariants": _invariants(cfg)}
 
 
 def _shield_status(cfg):
@@ -210,6 +238,12 @@ def cmd_heal(cfg, args):
     try:
         h = heal.Healer(cfg, log)
         problems = h.heal(allow_reboot=False)
+        from . import invariants
+        try:
+            inv = invariants.check(cfg, log=log)
+        except Exception as e:
+            log.line("invariants crashed: %s" % e)
+            inv = None
         try:
             util.write_json(os.path.join(cfg.state_dir(), "alive.json"), {"heal": util.iso(util.now_utc())})
         except OSError:
@@ -217,7 +251,11 @@ def cmd_heal(cfg, args):
         from . import kin, panel
         kin.Kin(cfg).publish()
         panel.publish(cfg)
-        ok, detail = mail.notify(cfg, "heal", problems, log=log)
+        if inv is None:
+            ok, detail = mail.notify(cfg, "heal", problems, log=log)
+        else:
+            ok, detail = mail.notify(cfg, {"heal": problems, "invariant": inv}, None, log=log)
+            problems = problems + inv
         if not args.quiet:
             print("fixed: %s" % ("; ".join(h.fixed) or "nothing needed fixing"))
             print("needs a person: %s" % ("; ".join(p["title"] for p in problems) or "nothing"))
@@ -662,6 +700,9 @@ def main(argv=None):
     p = sub.add_parser("rollback", help="roll back a kept unit by hand (root)")
     p.set_defaults(fn=cmd_rollback)
     p.add_argument("unit", help="unit id, e.g. npm:global")
+    p = sub.add_parser("invariants", help="the checks for silently wrong states, run now (mails nothing)")
+    p.set_defaults(fn=cmd_invariants)
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("ledger", help="what Hale did")
     p.set_defaults(fn=cmd_ledger)
     p.add_argument("-n", type=int, default=40, help="last N entries")

@@ -115,7 +115,7 @@ def snapshot_data(cfg):
     for e in entries[-40:]:
         what = e.get("unit") or e.get("what") or e.get("about") or e.get("action") or ""
         book.append({"time": e.get("time"), "event": e.get("event"), "what": str(what)[:160],
-                     "detail": str(e.get("reason") or e.get("why") or e.get("result") or "")[:200]})
+                     "detail": "" if e.get("event") == "panel" else str(e.get("reason") or e.get("why") or e.get("result") or "")[:200]})
     d["ledger"] = book
     rc, out, _ = util.run(["systemctl", "show", "hale-heal.timer", "-p", "LastTriggerUSec", "--value",
                            "--timestamp=unix"], timeout=10)
@@ -1000,6 +1000,17 @@ def render_panel(snap, csrf, flash=None, now=None):
                            ago(sh.get("checked"), now), bits,
                            '<ul class="items" style="margin-top:12px">%s</ul>' % probs if probs else ""))
 
+    inv_html = ""
+    inv = snap.get("invariants")
+    if isinstance(inv, dict) and isinstance(inv.get("checks"), list) and inv["checks"]:
+        cks = [c for c in inv["checks"] if isinstance(c, dict)][:12]
+        held = len([c for c in cks if c.get("ok")])
+        rows = "".join('<li><span class="dot %s"></span><div><div class="t">%s</div><div class="m">%s</div></div></li>' % (
+            "well-c" if c.get("ok") else "need-c", E(str(c.get("about") or c.get("check") or "")),
+            E("; ".join(str(x) for x in (c.get("said") or [])[:3])[:220])) for c in cks)
+        inv_html = ('<section class="card rise" style="--i:8"><h2>Always true <span class="label">%d of %d hold · %s</span></h2>'
+                    '<ul class="items">%s</ul></section>' % (held, len(cks), ago(inv.get("time"), now), rows))
+
     fl = ""
     if flash:
         fl = '<p class="flash%s">%s</p>' % (" bad" if flash[0] == "bad" else "", E(flash[1]))
@@ -1016,7 +1027,7 @@ def render_panel(snap, csrf, flash=None, now=None):
         '<section class="card rise" style="--i:3"><h2>Ask Hale <span class="label">fixed actions</span></h2>'
         '<div class="actions">%s</div></section>'
         '<section class="card rise" style="--i:4"><h2>Waiting <span class="label">%d steps</span></h2>%s</section>'
-        '%s%s'
+        '%s%s%s'
         '</div><div>'
         '<section class="card rise" style="--i:5"><h2>Logbook <span class="label">what Hale did</span></h2>%s</section>'
         '</div></div>'
@@ -1026,7 +1037,7 @@ def render_panel(snap, csrf, flash=None, now=None):
         '</div>') % (
         _nav("this", bool(snap.get("kin_view"))), "".join(chips), E(str(host)), head, E(say), _beat_svg(tone), stats, fl,
         len(alerts), needs, "".join(btns), len([u for u in units if u.get("action") in ("auto", "email")]), wait,
-        kin_html, shield_html, book_html,
+        kin_html, shield_html, inv_html, book_html,
         E(str(snap.get("version") or "")), ago(published, now), REPO_URL, E(csrf))
     page = _page("Hale · %s" % host, body, tone).replace("</style>", KIN_CSS + "</style>", 1)
     # the page refreshes itself (no scripts): a meta refresh every minute
