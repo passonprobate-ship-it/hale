@@ -33,7 +33,7 @@ install -d -m 0755 /var/cache/hale /var/cache/hale/debs
 install -d -m 0750 /var/log/hale
 
 # 3. systemd
-for u in hale-boot.service hale-run-now.service hale-run.service hale-run.timer hale-security.service hale-security.timer hale-heal.service hale-heal.timer hale-kin.service hale-kin-check.service hale-kin-check.timer hale-update.service hale-update.timer hale-release.service hale-release-deadline.service hale-release-deadline.timer hale-shield.service hale-shield.timer; do
+for u in hale-boot.service hale-run-now.service hale-run.service hale-run.timer hale-security.service hale-security.timer hale-heal.service hale-heal.timer hale-kin.service hale-kin-check.service hale-kin-check.timer hale-update.service hale-update.timer hale-release.service hale-release-deadline.service hale-release-deadline.timer hale-shield.service hale-shield.timer hale-panel.service hale-panel-queue.path hale-panel-queue.service; do
     install -m 0644 "$src/systemd/$u" "/etc/systemd/system/$u"
 done
 # [window] day = any (no maintenance window): the full run is daily, not weekly; the all-clear stays weekly
@@ -85,6 +85,22 @@ if grep -q '^\[kin\]' /etc/hale/hale.conf; then
     systemctl enable hale-kin.service hale-kin-check.timer >/dev/null
     systemctl restart hale-kin.service
     systemctl start hale-kin-check.timer
+fi
+
+# the panel (opt-in: [panel] enabled = yes): an unprivileged web page, Tailscale + localhost only
+if grep -Eq '^\s*enabled\s*=\s*yes' <(sed -n '/^\[panel\]/,/^\[/p' /etc/hale/hale.conf); then
+    id hale-panel >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin hale-panel
+    install -d -m 0750 -o root -g hale-panel /var/lib/hale-panel
+    install -d -m 3770 -o root -g hale-panel /var/lib/hale-panel/queue
+    [[ -s /etc/hale/panel.token ]] || /usr/local/bin/hale panel token >/dev/null
+    chmod 0600 /etc/hale/panel.token
+    /usr/local/bin/hale panel publish >/dev/null || true
+    systemctl enable hale-panel.service hale-panel-queue.path >/dev/null
+    systemctl restart hale-panel.service
+    systemctl restart hale-panel-queue.path
+    echo "  panel: on. Token: sudo hale panel token   Where: sudo hale panel"
+else
+    systemctl disable --now hale-panel.service hale-panel-queue.path >/dev/null 2>&1 || true
 fi
 
 echo "Hale $(/usr/local/bin/hale status 2>/dev/null | head -1 | awk '{print $2}') installed in /opt/hale."

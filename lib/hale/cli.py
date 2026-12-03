@@ -213,8 +213,9 @@ def cmd_heal(cfg, args):
             util.write_json(os.path.join(cfg.state_dir(), "alive.json"), {"heal": util.iso(util.now_utc())})
         except OSError:
             pass
-        from . import kin
+        from . import kin, panel
         kin.Kin(cfg).publish()
+        panel.publish(cfg)
         ok, detail = mail.notify(cfg, "heal", problems, log=log)
         if not args.quiet:
             print("fixed: %s" % ("; ".join(h.fixed) or "nothing needed fixing"))
@@ -447,6 +448,45 @@ def cmd_ledger(cfg, args):
     return 0
 
 
+def cmd_panel(cfg, args):
+    """The web panel (DESIGN.md section 18): status | token | serve | take | publish."""
+    from . import panel
+    p = panel.Paths()
+    if args.action == "serve":
+        return panel.serve(p)
+    if os.geteuid() != 0:
+        print("hale panel %s must run as root." % args.action)
+        return 2
+    if args.action == "token":
+        existed = bool((util.read_file(p.token_file) or "").strip())
+        tok = panel.make_token(p, new=args.new)
+        if args.new and existed:
+            print("New panel token (the old one no longer works; open sessions end when the panel restarts):")
+        print(tok)
+        return 0
+    if args.action == "take":
+        for action, ok, why in panel.take(cfg, None):
+            if not args.quiet:
+                print("%s: %s (%s)" % (action, "done" if ok else "refused", why))
+        return 0
+    if args.action == "publish":
+        ok = panel.publish(cfg)
+        print("published" if ok else "not published ([panel] enabled = yes?)")
+        return 0 if ok else 1
+    conf = util.load_json(p.serve_conf) or {}
+    print("Panel: %s" % ("on" if panel.enabled(cfg) else "off ([panel] enabled = no)"))
+    if panel.enabled(cfg):
+        port = cfg.getint("panel", "port", panel.PORT)
+        addr = panel.tailscale_ip() if cfg.get("panel", "listen", "tailscale") == "tailscale" else cfg.get("panel", "listen")
+        print("  open:     http://%s:%d/   (and http://127.0.0.1:%d/ on this machine)" % (addr or "<tailscale address>", port, port))
+        print("  service:  %s" % util.run(["systemctl", "is-active", "hale-panel.service"], timeout=10)[1].strip())
+        print("  token:    %s" % ("set (sudo hale panel token shows it)" if os.path.exists(p.token_file) else "none yet: sudo hale panel token"))
+        snap = util.load_json(p.snapshot) or {}
+        print("  snapshot: %s" % (snap.get("published") or "none yet"))
+        print("  allowed:  tailnet + localhost%s" % ("".join(", " + a for a in conf.get("allow") or [])))
+    return 0
+
+
 def cmd_kin(cfg, args):
     from . import kin
     k = kin.Kin(cfg)
@@ -632,6 +672,11 @@ def main(argv=None):
     p.add_argument("--quiet", action="store_true")
     p = sub.add_parser("selftest", help="import every module and run the unit tests of this copy")
     p.set_defaults(fn=cmd_selftest)
+    p = sub.add_parser("panel", help="the web panel: status | token | serve | take | publish")
+    p.set_defaults(fn=cmd_panel)
+    p.add_argument("action", nargs="?", default="status", choices=["status", "token", "serve", "take", "publish"])
+    p.add_argument("--new", action="store_true", help="token: make a new one (the old one stops working)")
+    p.add_argument("--quiet", action="store_true")
     p = sub.add_parser("kin", help="machines watching each other: status | check | serve | note | keygen")
     p.set_defaults(fn=cmd_kin)
     p.add_argument("action", nargs="?", default="status", choices=["status", "check", "serve", "note", "keygen"])

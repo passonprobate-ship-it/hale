@@ -77,6 +77,14 @@ pro_token_file = /etc/hale/pro.token           ; Ubuntu Pro token (ubuntu.com/pr
 [apps]
 restart = yes          ; after a runtime major (Node), pm2 reload the apps so the tests check them on the new runtime
 
+[panel]
+enabled = no            ; yes: a web page with this machine's health and four fixed buttons (hale-panel.service)
+port = 8766
+listen = tailscale      ; tailscale | localhost | an address of this machine. Never a public one.
+allow =                 ; extra client networks besides the tailnet and loopback, e.g. 192.168.1.0/24
+hostnames =             ; extra names this machine answers to, besides its IPs, its name and *.ts.net
+; the login token: sudo hale panel token  (a new one: sudo hale panel token --new)
+
 [update]
 ; Hale updates itself from signed releases (checked with the keys in /opt/hale/data/release-keys).
 enabled = yes

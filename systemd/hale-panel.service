@@ -1,0 +1,35 @@
+[Unit]
+Description=Hale panel (web page with this machine's health and four fixed buttons; Tailscale + localhost only)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+# Unprivileged: root jobs write /var/lib/hale-panel/snapshot.json; this only reads it and can add a request
+# file to /var/lib/hale-panel/queue, which root (hale-panel-queue.service) checks and acts on.
+User=hale-panel
+Group=hale-panel
+ExecStart=/usr/local/bin/hale panel serve
+Restart=always
+RestartSec=10
+Nice=10
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ReadWritePaths=/var/lib/hale-panel/queue
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+MemoryMax=96M
+TasksMax=48
+
+[Install]
+WantedBy=multi-user.target

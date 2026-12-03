@@ -257,8 +257,9 @@ class Run(object):
                 self.event("retired", what=done)
             self.state.save(st)
         self.say("run %s finished: %s" % (self.run_id, result))
-        from . import kin
+        from . import kin, panel
         kin.Kin(self.cfg).publish()
+        panel.publish(self.cfg)
         if not only:
             self.notify_run(plan=plan, findings=findings)
             self.plan_cache = (manifest, findings, plan, e)

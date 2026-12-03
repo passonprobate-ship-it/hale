@@ -1,0 +1,8 @@
+[Unit]
+Description=Hale panel requests: check each one against the fixed list and act (root)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/hale panel take --quiet
+Nice=5
+TimeoutStartSec=2min

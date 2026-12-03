@@ -69,6 +69,13 @@ DEFAULTS = {
         "alert_days": "14",  # email if no successful update check for this long
         "timeout": "60",
     },
+    "panel": {
+        "enabled": "no",  # yes: the web panel (hale-panel.service) on the Tailscale address + localhost
+        "port": "8766",
+        "listen": "tailscale",  # tailscale | localhost | an address of this machine
+        "allow": "",  # extra client networks besides the tailnet and loopback, e.g. 192.168.1.0/24
+        "hostnames": "",  # extra names this machine answers to (Host header), besides IPs, its name, *.ts.net
+    },
     "eol": {
         "api": "https://endoflife.date/api/v1/products/",
         "max_age_days": "7",

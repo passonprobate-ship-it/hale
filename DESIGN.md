@@ -528,3 +528,24 @@ What leaves the machine: package names + versions (OSV.dev, EPSS); the KEV list 
 First scan on the Pi (dry run): 1577 package versions in 28 folders, 706 known flaws (22 rated
 critical), 3 urgent: brotli 1.2.0 and starlette 1.0.0 (both in KEV), next 16.1.6 (EPSS 36%). "Rated critical"
 alone was dropped from the mail rule because of that ratio.
+
+## 18. Panel — a web page for each machine
+
+Added in 0.10.0. `[panel] enabled = yes` gives a machine a small web page: how it is (a heartbeat that is calm,
+waiting, at work, or needs you), what needs a person, what is waiting, the logbook, kin and shield, and four
+fixed buttons: **Run now** (`hale-run-now.service`: never reboots), **Security updates**, **Heal**, **Refresh**.
+No scripts, no external fonts: it works offline and phone-width, and carries a strict Content-Security-Policy.
+
+Security, in layers (assume the network, a browser tab, or the panel process itself can be hostile):
+
+| Layer | What |
+|---|---|
+| Where | Listens on the Tailscale address and 127.0.0.1 only; refuses clients outside 100.64.0.0/10, the Tailscale IPv6 range and loopback (plus `[panel] allow`); refuses a Host header that isn't this machine (DNS rebinding) |
+| Who | A random token per machine in `/etc/hale/panel.token` (root 0600); the server sees only its SHA-256. 5 failed logins per address (30 overall) per 10 minutes, then it waits |
+| Session | HttpOnly, SameSite=Strict cookie, 12 hours, in memory only (a restart logs everyone out); a CSRF token in every form; POSTs with another Origin refused; 4 KB bodies |
+| Privilege | `hale-panel.service` runs as the `hale-panel` user in a systemd sandbox. It reads a snapshot root writes (`/var/lib/hale-panel/snapshot.json`, after every heal and run) and can only add a request file to `/var/lib/hale-panel/queue` (at most 20) |
+| Acting | `hale-panel-queue.path` starts `hale panel take` (root): each file is untrusted data and is deleted whatever it holds; only the four actions, each rate-limited (run and security: 10 min, heal: 2 min), started as their own systemd units; every request (done or refused) goes in the ledger with the client's address |
+
+So a stolen token, or a compromised panel process, can press the same four buttons a person can, and nothing else.
+Commands: `hale panel` (where it is, whether it runs), `hale panel token [--new]`, `hale panel publish`.
+

@@ -22,6 +22,8 @@ One copy runs on each server, with no central controller and nothing to sign up 
   sources back.
 - **Kin (optional).** Machines watch each other over Tailscale and tell an admin when one goes quiet
   or gets stuck. They only watch: a member can never change, upgrade, or log into another.
+- **A panel (optional).** A web page per machine on its Tailscale address: a heartbeat, what needs you,
+  what's waiting, the logbook, and four fixed buttons. Token login; the page itself can't do anything as root.
 - **Updates itself** from signed releases, after they have settled for 7 days, with a self-test and
   rollback.
 
@@ -71,6 +73,7 @@ sudo hale heartbeat      # send the weekly all-clear now;   sudo hale mail-test 
 sudo hale shield         # known flaws, safe hardening, break-in watch: check | scan | harden | undo | status
 sudo hale release        # Ubuntu release upgrade: status | backup | start | unblock
 sudo hale kin            # kin members, latency, clock offset, alerts;  check | note | keygen
+sudo hale panel          # the web panel: where it is; token [--new] shows or replaces the login token
 sudo hale self-update    # install a newer signed release once settled;  --check says what would happen
 hale selftest            # import every module and run the unit tests of this copy
   --json  --offline  --cached  --config FILE

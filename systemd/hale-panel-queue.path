@@ -1,0 +1,9 @@
+[Unit]
+Description=Hale panel requests (a button press drops a file here)
+
+[Path]
+PathExistsGlob=/var/lib/hale-panel/queue/*.json
+Unit=hale-panel-queue.service
+
+[Install]
+WantedBy=multi-user.target
