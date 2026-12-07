@@ -471,6 +471,8 @@ def cmd_ledger(cfg, args):
         return 0
     for e in entries:
         bits = [e["time"], e["event"].ljust(16), e.get("unit", "") if e["event"] not in ("healed", "panel") else e.get("what", "")]
+        if e["event"].startswith("kin-") and not e.get("unit"):
+            bits[-1] = e.get("about") or e.get("member") or ""
         if e.get("reason"):
             bits.append("- " + e["reason"][:160])
         if e["event"] == "run-end":

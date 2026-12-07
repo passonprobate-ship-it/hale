@@ -91,6 +91,8 @@ class TestCheck(unittest.TestCase):
         self.assertEqual(self.sent, [])
         # bravo goes off; 37 hours later alpha ("alpha" < "zed") tells bravo's admin
         del up["bravo"]
+        k.check(fetch=fetch, now=NOW + datetime.timedelta(minutes=30))   # alpha watching: bravo stops answering
+        self.assertEqual(self.sent, [])
         later = NOW + datetime.timedelta(hours=37)
         up["zed"] = note("zed", now=later)
         up["alpha"] = note("alpha", now=later)
@@ -114,9 +116,36 @@ class TestCheck(unittest.TestCase):
         k = kin.Kin(cfg)
         later = NOW + datetime.timedelta(hours=37)
         k.check(fetch=lambda m: note(m if m != "zed" else "zed"), now=NOW)
+        k.check(fetch=lambda m: (_ for _ in ()).throw(OSError("down")) if m == "bravo" else note(m),
+                now=NOW + datetime.timedelta(minutes=30))
         found = k.check(fetch=lambda m: (_ for _ in ()).throw(OSError("down")) if m == "bravo" else note(m, now=later), now=later)
         self.assertEqual(found[0]["action"], "left to alpha")
         self.assertEqual(self.sent, [])
+
+    def test_watcher_switched_off_does_not_blame_the_member(self):
+        # Seen live: a watcher off for two days; its first check after boot timed out (Tailscale still coming up),
+        # and "<member> has gone quiet" went out at once. Only time spent trying counts.
+        cfg = Cfg(self.d, "alpha")
+        k = kin.Kin(cfg)
+        k.check(fetch=lambda m: note(m), now=NOW)
+        back = NOW + datetime.timedelta(hours=46)                           # alpha was off in between
+
+        def down(m, at=None):
+            if m == "bravo":
+                raise OSError("timed out")
+            return note(m, now=at)
+        found = k.check(fetch=lambda m: down(m, back), now=back)
+        self.assertEqual([f for f in found if f["key"] == "kin:bravo:quiet"], [])
+        self.assertEqual(self.sent, [])
+        k.check(fetch=lambda m: note(m, now=back + datetime.timedelta(hours=1)), now=back + datetime.timedelta(hours=1))
+        self.assertEqual(self.sent, [])                                     # answered: never mailed, nothing to clear
+        self.assertIsNone(k.load()["members"]["bravo"].get("failing_since"))
+        # but a member that stays silent while alpha is watching is still reported after the quiet time
+        start = back + datetime.timedelta(hours=2)
+        k.check(fetch=lambda m: down(m, start), now=start)
+        end = start + datetime.timedelta(hours=37)
+        found = k.check(fetch=lambda m: down(m, end), now=end)
+        self.assertEqual([(f["key"], f["action"]) for f in found], [("kin:bravo:quiet", "mailed")])
 
     def test_unheard_problems(self):
         cfg = Cfg(self.d, "alpha")
@@ -171,6 +200,8 @@ class TestCheck(unittest.TestCase):
             if m == "bravo":
                 raise OSError("down")
             return note(m, now=later, sent=claim if m == "zzz" else [])
+        k.check(fetch=lambda m: (_ for _ in ()).throw(OSError("down")) if m == "bravo" else note(m),
+                now=NOW + datetime.timedelta(minutes=30))
         found = k.check(fetch=fetch, now=later)
         self.assertEqual(found[0]["action"], "mailed")
 

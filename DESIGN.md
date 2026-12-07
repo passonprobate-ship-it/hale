@@ -427,6 +427,10 @@ members = web1.example-tailnet.ts.net, web2.example-tailnet.ts.net
   `quiet_hours`), and problems older than `stuck_hours` **only while that member's own mail is stuck** (otherwise
   it has told its admin itself, and a second email is noise). One all-clear when it recovers. Alerts are keyed by
   member address (the name is only known once a member has answered).
+  Quiet is timed from when **this** machine started failing to reach the member (`failing_since`), not from
+  `last_seen`: time the watcher itself was switched off is not the member's silence (0.11.2: a home server, off for two
+  days, mailed "<vps> has gone quiet" on its first check after boot, with Tailscale not up yet). Hale stopped
+  and stuck mail are judged only from a note fetched in this check, never from the last one kept.
 - **Learning.** Per member: answers/failures, latency, clock offset, the last 72 checks (`hale kin`); `kin-refused`,
   `kin-alert`, `kin-clear` in the ledger; the server logs every refused request (journal). First numbers: 120-200 ms
   each way between a home Pi and a US VPS, clock offset 0 s.

@@ -465,6 +465,9 @@ class Kin(object):
                 err = "%s: %s" % (type(e).__name__, clean(e, 200))
                 if isinstance(e, ValueError) and rec.get("error") != err:
                     ledger.add("kin-refused", member=m, reason=err)   # a note we refused: worth a record
+                # failing_since: when THIS machine started failing to reach it (time we were off doesn't count)
+                if not rec.get("failing_since"):
+                    rec["failing_since"] = util.iso(now)
                 rec.update(error=err, last_try=util.iso(now), fails=rec.get("fails", 0) + 1,
                            fails_in_a_row=rec.get("fails_in_a_row", 0) + 1)
                 hist.append({"t": util.iso(now), "ok": False, "err": err[:80]})
@@ -474,7 +477,7 @@ class Kin(object):
                 rec.update(self=True, history=[])
                 continue
             rec.update(name=body["name"], last_seen=util.iso(now), note=body, error=None, last_try=util.iso(now),
-                       ok=rec.get("ok", 0) + 1, fails_in_a_row=0, ms=extra.get("ms"),
+                       ok=rec.get("ok", 0) + 1, fails_in_a_row=0, failing_since=None, ms=extra.get("ms"),
                        clock_offset_s=extra.get("clock_offset_s"), version=body.get("version"))
             hist.append({"t": util.iso(now), "ok": True, "ms": extra.get("ms"), "off": extra.get("clock_offset_s")})
             del hist[:-HISTORY]
@@ -500,7 +503,11 @@ class Kin(object):
                 continue
             who = rec.get("name") or m
             last = _ts(rec.get("last_seen")) or _ts(rec.get("first_watched")) or nts
-            if nts - last > self.quiet:
+            # Quiet = we have been TRYING and failing for the whole quiet time. Measuring from last_seen alone
+            # blamed the member for time this machine was switched off: a watcher off for two days, its first check
+            # after boot (Tailscale not up yet) failed, and it mailed "<member> has gone quiet" at once.
+            trying = _ts(rec.get("failing_since")) or nts
+            if nts - max(last, trying) > self.quiet:
                 problems["kin:%s:quiet" % m] = (who, rec, "has gone quiet",
                     "%s has not answered its kin for %s (last heard from %s UTC; last error: %s).\n\n"
                     "It may be switched off, off the tailnet, or broken. Hale on %s keeps it current and healthy "
@@ -510,7 +517,9 @@ class Kin(object):
                     "If it was switched off on purpose, you can ignore this; it clears by itself when it is back."
                     % (who, _hours(nts - last), rec.get("last_seen") or "never", rec.get("error") or "none", who, m))
                 continue
-            b = rec.get("note") or {}
+            if m not in seen_notes:
+                continue   # no answer this time: an old note says nothing about now (it only ages while we fail)
+            b = seen_notes[m]
             alive = _ts(b.get("alive"))
             if alive and nts - alive > self.quiet:
                 problems["kin:%s:hale-stopped" % m] = (who, rec, "Hale has stopped running there",
