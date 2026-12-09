@@ -1,4 +1,4 @@
-"""The Hale panel: a small web page with this machine's health and four fixed buttons (DESIGN.md section 18).
+"""The Hale panel: a small web page with this machine's health, fixed buttons and fixed answers (DESIGN.md sections 18, 20).
 
 Security, in layers (assume the network, a browser tab, or the panel process itself can be hostile):
   - reachable only on the Tailscale address and localhost, and only from tailnet / loopback addresses
@@ -64,6 +64,7 @@ ACTION_SAID = {
     "security": "Asked Hale for the security updates. They start within a minute.",
     "heal": "Asked Hale to heal. Failed services, full disks and the like get looked at now.",
     "refresh": "Asked Hale for a fresh look. The page updates in a few seconds.",
+    "answer": "Hale has your answer. It checks it and shows it here within seconds; the logbook records it.",
 }
 
 
@@ -237,7 +238,7 @@ def _read_request(full, name, pattern):
     return req if isinstance(req, dict) else None
 
 
-def take(cfg, paths=None, start=None, ledger=None, now=None, ask=None):
+def take(cfg, paths=None, start=None, ledger=None, now=None, ask=None, unblock=None):
     """Root: act on the queued requests, the panel's and the kin's. Every file is untrusted data and is
     removed, whatever it holds. Only fixed actions, each rate-limited, each in the ledger."""
     from . import kin as kinmod
@@ -303,6 +304,19 @@ def take(cfg, paths=None, start=None, ledger=None, now=None, ask=None):
             else:
                 refresh = True
                 note(action, True, "fresh snapshot", by)
+        elif action == "answer" and source == "panel":
+            from . import answers as ansmod
+            kind, target, days = req.get("kind"), req.get("target"), req.get("days")
+            if limited("answer|%s|%s" % (kind, target), 3):
+                note("answer", False, "the same answer again within 3 s", by)
+                continue
+            try:
+                said = ansmod.answer(cfg, kind, target if target else None, days, by=by,
+                                     confirm=req.get("confirm") == "yes", unblock=unblock)
+                note("answer", True, said, by)
+                refresh = True
+            except ansmod.AnswerError as e:
+                note("answer", False, "%s %s: %s" % (kinmod.clean(kind, 20), kinmod.clean(target, 80) or "", e), by)
         elif action == "kin-ask" and source == "panel":
             member, what = req.get("member"), req.get("ask")
             if member not in members or what not in kinmod.ASK_ACTIONS:
@@ -442,6 +456,30 @@ def enqueue(paths, action, peer, now=None, extra=None):
     return name
 
 
+def answer_request(form):
+    """The panel's check of an answer form (root checks again, against the machine). None = refuse."""
+    from . import answers as ansmod
+    kind = form.get("kind")
+    if kind not in ansmod.KINDS:
+        return None
+    target = form.get("target") or ""
+    if target and not ansmod.TARGET.match(target):
+        return None
+    if kind in ("hold", "unhold", "snooze", "unsnooze", "accept", "unaccept") and not target:
+        return None
+    days = form.get("days") or ""
+    if kind in ("hold", "pause", "snooze") and days not in [str(d) for d in ansmod.DAYS]:
+        return None
+    out = {"kind": kind}
+    if target:
+        out["target"] = target
+    if days:
+        out["days"] = int(days)
+    if form.get("confirm") == "yes":
+        out["confirm"] = "yes"
+    return out
+
+
 def make_handler(paths, state, conf):
     allow = conf.get("allow") or []
     names = conf.get("hostnames") or []
@@ -510,7 +548,7 @@ def make_handler(paths, state, conf):
             ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip()
             if ctype != "application/x-www-form-urlencoded":
                 return None
-            q = urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8", "replace"), max_num_fields=8)
+            q = urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8", "replace"), max_num_fields=10)
             return {k: v[0] for k, v in q.items()}
 
         def _same_origin(self):
@@ -606,6 +644,10 @@ def make_handler(paths, state, conf):
                     if form.get("member") not in members or form.get("ask") not in kinmod.ASK_ACTIONS:
                         return self.send_error(400)
                     extra = {"member": form["member"], "ask": form["ask"]}
+                elif action == "answer":
+                    extra = answer_request(form)
+                    if extra is None:
+                        return self.send_error(400)
                 elif action not in ACTIONS and action not in EXTRA:
                     return self.send_error(400)
                 try:
@@ -614,7 +656,8 @@ def make_handler(paths, state, conf):
                     sys.stderr.write("hale panel: could not queue %s: %s\n" % (action, e))
                     return self._redirect(back + "?busy=1")
                 sys.stderr.write("hale panel: %s asked for %s%s\n" % (
-                    peer, action, " (%s on %s)" % (extra["ask"], extra["member"]) if extra else ""))
+                    peer, action, " (%s on %s)" % (extra["ask"], extra["member"]) if action == "kin-ask" else
+                    " (%s %s %s)" % (extra["kind"], extra.get("target") or "", extra.get("days") or "") if extra else ""))
                 return self._redirect(back + "?asked=" + action)
             return self.send_error(404)
 
@@ -841,7 +884,11 @@ def _when(s, now=None):
 
 def classify(snap):
     """(tone, headline html, sentence) for the vital card."""
-    alerts = snap.get("open_alerts") or []
+    ans = snap.get("answers") or {}
+    snoozes = ans.get("snoozes") or {}
+    rel = snap.get("release") or {}
+    alerts = [a for a in snap.get("open_alerts") or [] if a.get("key") not in snoozes]
+    alerts += [{}] * (len(rel.get("breaks") or []) + (1 if rel.get("blocked") else 0))
     running = snap.get("running") or []
     summary = snap.get("summary") or {}
     waiting = [u for u in snap.get("units") or [] if u.get("action") in ("auto", "email")]
@@ -854,6 +901,9 @@ def classify(snap):
     if running:
         return ("work", "At <em>work</em>.", "Hale is busy right now (%s). It tests every step and keeps it only "
                 "if this machine is still healthy." % ", ".join(running))
+    if ans.get("pause"):
+        return ("wait", "<em>Paused</em> by you.", "Scheduled runs change nothing until %s. Heal still runs, and Run "
+                "now still works. Resume below whenever you like." % _day(ans["pause"].get("until")))
     if last.get("result") not in (None, "ok"):
         return ("wait", "Last run <em>%s</em>." % E(str(last.get("result"))),
                 "The last run didn't end cleanly. Hale will look again on its next run; the logbook says why.")
@@ -912,6 +962,7 @@ def render_panel(snap, csrf, flash=None, now=None):
     last = snap.get("last_run") or {}
     timers = snap.get("timers") or {}
     published = snap.get("published")
+    units_all = [u for u in snap.get("units") or [] if isinstance(u, dict)]
     stale = (_ts(published) or 0) < now - 3600
     chips = ['<span class="chip tone">%s</span>' % E({"well": "well", "wait": "waiting", "work": "working",
                                                      "need": "needs you"}[tone]),
@@ -934,26 +985,133 @@ def render_panel(snap, csrf, flash=None, now=None):
              if (snap.get("next_heal") or (timers.get("hale-heal") or {}).get("next")) else "off"),
     ])
 
+    ans = snap.get("answers") or {}
+    snoozes = ans.get("snoozes") or {}
+    holds = ans.get("holds") or {}
     alerts = snap.get("open_alerts") or []
+    rel = snap.get("release") or {}
     if alerts:
-        needs = '<ul class="items">%s</ul>' % "".join(
-            '<li><span class="dot need-c"></span><div><div class="t">%s</div><div class="m">since %s · %s</div></div></li>' % (
-                E(str(a.get("title") or a.get("key"))), _when(a.get("since"), now), E(str(a.get("key") or "")))
-            for a in alerts)
+        rows = []
+        for a in alerts:
+            key = str(a.get("key") or "")
+            sz = snoozes.get(key)
+            if sz:
+                btns = _answer(csrf, "unsnooze", key, None, "Unsnooze")
+                state_m = " · snoozed until %s" % E(_day(sz.get("until")))
+            else:
+                btns = _answer(csrf, "snooze", key, 7, "Snooze 7 days") + _answer(csrf, "snooze", key, 30, "Snooze 30 days")
+                state_m = ""
+            if key.startswith("plan:") and key[5:] in [u.get("id") for u in units_all]:
+                btns = _answer(csrf, "hold", key[5:], 30, "Hold 30 days") + btns
+            text = str(a.get("text") or "")
+            rows.append('<li><span class="dot %s"></span><div><div class="t">%s</div><div class="m">since %s · %s%s</div>'
+                        '%s<div class="mini">%s</div></div></li>' % (
+                            "wait-c" if sz else "need-c", E(str(a.get("title") or key)), _when(a.get("since"), now),
+                            E(key), state_m,
+                            '<details><summary>What happened, the risk, what to do</summary><pre class="txt">%s</pre>'
+                            '</details>' % E(text) if text else "", btns))
+        needs = '<ul class="items">%s</ul>' % "".join(rows)
     else:
         needs = '<p class="empty">Nothing. Hale emails you if that changes.</p>'
+    extra_need = []
+    for b in rel.get("breaks") or []:
+        extra_need.append(
+            '<li><span class="dot need-c"></span><div><div class="t">The next Ubuntu release breaks %s</div>'
+            '<div class="m">known break · the release upgrade waits for it</div>'
+            '<details><summary>What changes</summary><pre class="txt">%s</pre></details>'
+            '<form class="accept" method="post" action="/do"><input type="hidden" name="csrf" value="%s">'
+            '<input type="hidden" name="action" value="answer"><input type="hidden" name="kind" value="accept">'
+            '<input type="hidden" name="target" value="%s"><label><input type="checkbox" name="confirm" value="yes" required> '
+            'The fix is ready on this machine (a script in /etc/hale/release-after.d/)</label>'
+            '<button type="submit"><span class="b">Accept %s</span></button></form></div></li>' % (
+                E(b.get("name")), E(str(b.get("what") or "")), E(csrf), E(b.get("name")), E(b.get("name"))))
+    if rel.get("blocked"):
+        bl = rel["blocked"]
+        extra_need.append(
+            '<li><span class="dot need-c"></span><div><div class="t">The upgrade to Ubuntu %s failed and is blocked</div>'
+            '<div class="m">%s</div><div class="mini">%s</div></div></li>' % (
+                E(str(bl.get("to") or "?")), E(str(bl.get("why") or "")) + (" · retries after %s" % E(_day(bl.get("until")))
+                                                                             if bl.get("until") else ""),
+                _answer(csrf, "unblock", None, None, "Unblock: try it again")))
+    if extra_need:
+        needs = (needs if alerts else "") + '<ul class="items">%s</ul>' % "".join(extra_need)
 
-    units = snap.get("units") or []
+    units = units_all
     if units:
-        wait = '<ul class="items">%s</ul>' % "".join(
-            '<li><span class="dot %s"></span><div><div class="t">%s</div><div class="m">%s · %s</div></div></li>' % (
-                {"auto": "wait-c", "email": "need-c"}.get(u.get("action"), "well-c"),
-                E(str(u.get("title") or u.get("id"))), E(str(u.get("id") or "")),
-                E({"auto": "Hale does this itself", "email": "a person decides",
-                   "later": "comes with a later release"}.get(u.get("action"), str(u.get("action")))))
-            for u in units[:14])
+        rows = []
+        for u in units[:14]:
+            uid = str(u.get("id") or "")
+            act = u.get("action")
+            if uid in holds:
+                btns = _answer(csrf, "unhold", uid, None, "Release the hold")
+                said = "held until %s" % _day(holds[uid].get("until"))
+            elif act in ("auto", "email"):
+                sec = u.get("cls") == "security" or uid.startswith("apt:security")
+                btns = _answer(csrf, "hold", uid, 7, "Hold 7 days") + ("" if sec else _answer(csrf, "hold", uid, 30, "Hold 30 days"))
+                said = {"auto": "Hale does this itself", "email": "a person decides"}[act]
+            else:
+                btns = ""
+                said = {"later": "comes with a later release", "wait": "waiting"}.get(act, str(act))
+            flags = " · reboots" if u.get("reboot") else ""
+            items = "".join("<li>%s</li>" % E(str(i)) for i in (u.get("items") or [])[:8])
+            why = str(u.get("why") or "")
+            detail = ""
+            if items or why:
+                detail = '<details><summary>Details</summary>%s%s</details>' % (
+                    '<p class="why">%s</p>' % E(why) if why else "", '<ul class="sub">%s</ul>' % items if items else "")
+            rows.append('<li><span class="dot %s"></span><div><div class="t">%s</div><div class="m">%s · %s%s</div>%s%s</div></li>' % (
+                {"auto": "wait-c", "email": "need-c"}.get(act, "well-c"), E(str(u.get("title") or uid)), E(uid), E(said),
+                flags, detail, '<div class="mini">%s</div>' % btns if btns else ""))
+        wait = '<ul class="items">%s</ul>' % "".join(rows)
     else:
         wait = '<p class="empty">Nothing waiting. Every unit is current.</p>'
+    later = [x for x in snap.get("later") or [] if isinstance(x, str)]
+    if later:
+        wait += '<details class="later"><summary>Later (%d): comes with a later release or waits for a reason</summary>' \
+                '<ul class="sub">%s</ul></details>' % (len(later), "".join("<li>%s</li>" % E(x) for x in later[:20]))
+
+    # ---- standing instructions: pause, holds, snoozes, accepts
+    pz = ans.get("pause")
+    if pz:
+        standing = ('<p class="say2">Scheduled runs are <b>paused</b> until %s (set %s). Heal still runs; Run now still works.</p>'
+                    '<div class="mini">%s</div>' % (E(_day(pz.get("until"))), _when(pz.get("set"), now),
+                                                   _answer(csrf, "resume", None, None, "Resume now", primary=True)))
+    else:
+        standing = ('<p class="say2">Scheduled runs go ahead. Pause them when you want the machine left alone: '
+                    'Heal still runs, and Run now still works.</p><div class="mini">%s</div>' % "".join(
+                        _answer(csrf, "pause", None, d, "Pause %d day%s" % (d, "" if d == 1 else "s")) for d in (1, 3, 7)))
+    lines = []
+    for uid, h in sorted(holds.items()):
+        lines.append('<li><span class="dot wait-c"></span><div><div class="t">Hold: %s</div><div class="m">%s · until %s</div>'
+                     '<div class="mini">%s</div></div></li>' % (E(str(h.get("title") or uid)), E(uid), E(_day(h.get("until"))),
+                                                               _answer(csrf, "unhold", uid, None, "Release")))
+    for key, z in sorted(snoozes.items()):
+        lines.append('<li><span class="dot wait-c"></span><div><div class="t">Snoozed: %s</div><div class="m">%s · until %s</div>'
+                     '<div class="mini">%s</div></div></li>' % (E(str(z.get("title") or key)), E(key), E(_day(z.get("until"))),
+                                                               _answer(csrf, "unsnooze", key, None, "Unsnooze")))
+    for name, acc in sorted((ans.get("accepts") or {}).items()):
+        lines.append('<li><span class="dot well-c"></span><div><div class="t">Accepted known break: %s</div><div class="m">%s</div>'
+                     '<div class="mini">%s</div></div></li>' % (E(name), _when(acc.get("set"), now),
+                                                               _answer(csrf, "unaccept", name, None, "Take back")))
+    if lines:
+        standing += '<ul class="items" style="margin-top:12px">%s</ul>' % "".join(lines)
+    standing_html = ('<section class="card rise" style="--i:4"><h2>Your instructions <span class="label">%s</span></h2>%s</section>' % (
+        "paused" if pz else "%d in force" % len(lines), standing))
+
+    # ---- software table
+    soft = [r for r in snap.get("software") or [] if isinstance(r, dict)]
+    soft_html = ""
+    if soft:
+        order = {"urgent": 0, "attention": 1, "update": 2, "newer-line": 3, "unknown": 4, "current": 5}
+        soft.sort(key=lambda r: (order.get(r.get("status"), 9), str(r.get("name"))))
+        tr = "".join('<tr class="s-%s"><td>%s</td><td>%s</td><td>%s</td><td><span class="st">%s</span></td><td>%s</td></tr>' % (
+            E(str(r.get("status"))), E(str(r.get("name"))), E(str(r.get("installed") or ("%s" % r["count"] if r.get("count") else "")) or "-"),
+            E(str(r.get("available") or "")), E(str(r.get("status") or "")),
+            E(_day(r.get("eol")) + (" (ubuntu)" if r.get("basis") == "ubuntu" else "")) if r.get("eol") else "")
+            for r in soft)
+        soft_html = ('<section class="card rise" style="--i:9"><h2>Software <span class="label">%d things · as of %s</span></h2>'
+                     '<div class="scroll"><table class="kin soft"><tr><th>what</th><th>installed</th><th>newer</th><th>state</th>'
+                     '<th>support ends</th></tr>%s</table></div></section>' % (len(soft), ago(snap.get("checked_at"), now), tr))
 
     running = set(snap.get("running") or [])
     btns = []
@@ -1032,7 +1190,7 @@ def render_panel(snap, csrf, flash=None, now=None):
         '<section class="card rise" style="--i:3"><h2>Ask Hale <span class="label">fixed actions</span></h2>'
         '<div class="actions">%s</div></section>'
         '<section class="card rise" style="--i:4"><h2>Waiting <span class="label">%d steps</span></h2>%s</section>'
-        '%s%s%s'
+        '%s%s%s%s%s'
         '</div><div>'
         '<section class="card rise" style="--i:5"><h2>Logbook <span class="label">what Hale did</span></h2>%s</section>'
         '</div></div>'
@@ -1041,12 +1199,34 @@ def render_panel(snap, csrf, flash=None, now=None):
         '<button type="submit">sign out</button></form></footer>'
         '</div>') % (
         _nav("this", bool(snap.get("kin_view"))), "".join(chips), E(str(host)), head, E(say), _beat_svg(tone), stats, fl,
-        len(alerts), needs, "".join(btns), len([u for u in units if u.get("action") in ("auto", "email")]), wait,
-        kin_html, shield_html, inv_html, book_html,
+        len(alerts) + len(rel.get("breaks") or []) + (1 if rel.get("blocked") else 0), needs, "".join(btns),
+        len([u for u in units if u.get("action") in ("auto", "email")]), wait,
+        standing_html, soft_html, kin_html, shield_html, inv_html, book_html,
         E(str(snap.get("version") or "")), ago(published, now), REPO_URL, E(csrf))
     page = _page("Hale · %s" % host, body, tone).replace("</style>", KIN_CSS + "</style>", 1)
     # the page refreshes itself (no scripts): a meta refresh every minute
     return page.replace("<meta name=\"robots\"", "<meta http-equiv=\"refresh\" content=\"60\"><meta name=\"robots\"", 1)
+
+
+def _day(s):
+    """'2026-12-08T10:00:00Z' -> '8 Dec 2026'; anything else as it is."""
+    t = _ts(s) if isinstance(s, str) and "T" in s else None
+    if t is None:
+        try:
+            t = time.mktime(time.strptime(str(s)[:10], "%Y-%m-%d"))
+        except (ValueError, TypeError):
+            return str(s or "")
+    return time.strftime("%-d %b %Y", time.gmtime(t))
+
+
+def _answer(csrf, kind, target, days, label, primary=False):
+    """One small form that sends one fixed answer."""
+    return ('<form method="post" action="/do"><input type="hidden" name="csrf" value="%s">'
+            '<input type="hidden" name="action" value="answer"><input type="hidden" name="kind" value="%s">%s%s'
+            '<button type="submit"%s><span class="b">%s</span></button></form>' % (
+                E(csrf), E(kind), '<input type="hidden" name="target" value="%s">' % E(target) if target else "",
+                '<input type="hidden" name="days" value="%d">' % days if days else "",
+                ' class="primary"' if primary else "", E(label)))
 
 
 def _iso_guess(s):
@@ -1093,6 +1273,24 @@ nav.tabs a:hover{color:var(--paper)}
 .roll span{display:inline-flex;align-items:center;gap:8px;font:12px/1 var(--mono);color:var(--paper-2);
   padding:7px 10px;border-radius:999px;border:1px solid var(--edge);background:rgba(12,23,20,.5)}
 .roll i{width:8px;height:8px;border-radius:50%;background:var(--c);box-shadow:0 0 8px var(--c)}
+details{margin-top:8px}
+details summary{cursor:pointer;font:600 11px/1.4 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--paper-2)}
+details summary:hover{color:var(--paper)}
+pre.txt{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.5 var(--mono);color:var(--paper-2);margin:8px 0 0;
+  padding:12px 14px;border-radius:10px;border:1px solid var(--rule);background:rgba(12,23,20,.55);max-height:360px;overflow:auto}
+ul.sub{margin:6px 0 0;padding-left:18px;font:13px/1.5 var(--mono);color:var(--paper-2)}
+p.why{margin:6px 0 0;font-size:15px;color:var(--paper-2)}
+.say2{margin:0;color:var(--paper-2)}
+.say2 b{color:var(--wait);font-weight:600}
+form.accept{margin-top:10px;display:grid;gap:10px}
+form.accept label{font-size:15px;color:var(--paper-2)}
+form.accept button{width:auto;justify-self:start;padding:9px 12px;border-radius:10px}
+.scroll{overflow-x:auto}
+.soft td:nth-child(n+2){white-space:nowrap}
+.soft .st{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--dim)}
+.soft tr.s-update .st,.soft tr.s-newer-line .st{color:var(--wait)}
+.soft tr.s-urgent .st,.soft tr.s-attention .st{color:var(--need)}
+.soft tr.s-current .st{color:var(--well)}
 """
 
 

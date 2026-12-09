@@ -309,10 +309,16 @@ class Checker(object):
         mode = (self.cfg.get("policy", "mode", "") or "").strip()
         if run_timer is None:
             run_timer = util.run(["systemctl", "is-enabled", "hale-run.timer"], timeout=10)[1].strip() == "enabled"
+        from . import answers
+        ans = answers.load(self.cfg, self.now)
+        if ans["pause"]:
+            run_timer = False   # the admin paused scheduled runs: nothing was promised meanwhile
+        resumed = _ts(ans.get("pause_ended")) or 0
         if mode == "auto" and run_timer:
             day_any = (self.cfg.get("window", "day", "") or "").strip().lower() == "any"
             limit = (2 if day_any else 9) * 86400
             for k, first in sorted(current.items()):
+                first = max(first, resumed)     # time spent paused doesn't count
                 if self.now - first > limit:
                     uid, title = k.split("|", 1)
                     out.append(self._r("plan-policy", "stale:" + uid, False,

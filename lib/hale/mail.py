@@ -193,6 +193,11 @@ class Alerts(object):
         data = self.load()
         current = {p["key"]: p for p in problems}
         to_mail, cleared = [], []
+        try:
+            from . import answers
+            snoozes = answers.load(self.cfg)["snoozes"]
+        except Exception:
+            snoozes = {}
         for key, rec in list(data.items()):
             if rec.get("source") == source and key not in current:
                 cleared.append(dict(rec, key=key))
@@ -208,7 +213,9 @@ class Alerts(object):
                 except ValueError:
                     due = True
             data[key] = {"source": source, "title": p["title"], "first_seen": (rec or {}).get("first_seen", util.iso(now)),
-                         "last_mailed": (rec or {}).get("last_mailed")}
+                         "last_mailed": (rec or {}).get("last_mailed"), "text": str(p.get("text") or "")[:3000]}
+            if due and snoozes.get(key):
+                due = False     # the admin snoozed it on the panel: open, shown, not mailed until the snooze ends
             if due:
                 to_mail.append(p)
         util.write_json(self.path, data)
@@ -225,6 +232,40 @@ class Alerts(object):
             if k in data:
                 data[k]["last_mailed"] = util.iso(util.now_utc())
         util.write_json(self.path, data)
+
+
+def standing_lines(cfg):
+    """The admin's answers in force, for the all-clear: a forgotten hold must not hide for months."""
+    try:
+        from . import answers
+        a = answers.load(cfg)
+    except Exception:
+        return []
+    L = []
+    if a["pause"]:
+        L.append("  - scheduled runs paused until %s" % a["pause"]["until"][:10])
+    for uid, h in sorted(a["holds"].items()):
+        L.append("  - %s held until %s" % (h.get("title") or uid, (h.get("until") or "")[:10]))
+    for key, z in sorted(a["snoozes"].items()):
+        L.append("  - not mailing about \"%s\" until %s" % (z.get("title") or key, (z.get("until") or "")[:10]))
+    for name in sorted(a["accepts"]):
+        L.append("  - known break %s accepted (the release upgrade goes ahead)" % name)
+    if not L:
+        return []
+    link = panel_link(cfg)
+    return ["", "Your instructions in force (from the panel%s):" % (": " + link if link else "")] + L
+
+
+def panel_link(cfg):
+    """The panel's address on the tailnet, when this machine has a panel; else None."""
+    try:
+        if not cfg.getbool("panel", "enabled", False):
+            return None
+        from . import panel
+        ip = panel.tailscale_ip()
+        return "http://%s:%d/" % (ip, cfg.getint("panel", "port", panel.PORT)) if ip else None
+    except Exception:
+        return None
 
 
 def notify(cfg, source, problems, log=None):
@@ -247,6 +288,9 @@ def notify(cfg, source, problems, log=None):
         head = p["title"] if len(to_mail) == 1 else "%d. %s" % (i, p["title"])
         parts.append(head + "\n" + "=" * min(len(head), 72) + "\n" + p["text"].strip())
     text = "Hale on %s needs a person for this. Everything else it handled by itself.\n\n" % cfg.name + "\n\n".join(parts)
+    link = panel_link(cfg)
+    if link:
+        text += "\n\nAnswer on the panel (hold, snooze, pause, run): %s" % link
     ok, detail = send(cfg, subject, text, log=log)
     if ok:
         alerts.mark_mailed([p["key"] for p in to_mail])
@@ -289,6 +333,7 @@ def heartbeat_text(cfg, report_text, ledger_entries, open_alerts, cleared):
         L += invariants.summary_lines(invariants.last_summary(cfg))
     except Exception:
         pass
+    L += standing_lines(cfg)
     L.append("")
     L.append(report_text)
     return "\n".join(L)

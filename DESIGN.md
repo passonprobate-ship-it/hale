@@ -567,7 +567,13 @@ Security, in layers (assume the network, a browser tab, or the panel process its
 | Privilege | `hale-panel.service` runs as the `hale-panel` user in a systemd sandbox. It reads a snapshot root writes (`/var/lib/hale-panel/snapshot.json`, after every heal and run) and can only add a request file to `/var/lib/hale-panel/queue` (at most 20) |
 | Acting | `hale-panel-queue.path` starts `hale panel take` (root): each file is untrusted data and is deleted whatever it holds; only the four actions, each rate-limited (run and security: 10 min, heal: 2 min), started as their own systemd units; every request (done or refused) goes in the ledger with the client's address |
 
-So a stolen token, or a compromised panel process, can press the same four buttons a person can, and nothing else.
+So a stolen token, or a compromised panel process, can press the same buttons a person can, and give the same fixed
+answers (section 20), and nothing else.
+
+Since 0.12.0 the page also shows each "needs you" card with its full text (what happened, the risk, what to do) and its
+answers, the waiting steps with what each brings and a Hold button, **Your instructions** (pause, holds, snoozes,
+accepts, each with its undo), and a **Software** table (installed, newer, state, support end, as of the last
+inventory). Needs-you mails end with the panel's address when the machine has one.
 With a `[kin]`, a second page, `/kin`, shows every member and the buttons each accepts (section 11, "Asks").
 Commands: `hale panel` (where it is, whether it runs), `hale panel token [--new]`, `hale panel publish`.
 
@@ -595,3 +601,28 @@ check passes with "could not run" and never breaks heal. A failing check becomes
 for 30 minutes without a break; then it goes in heal's single "needs you" mail (Alerts source `invariant`,
 so heal and invariants clear only their own keys). The weekly all-clear lists every check, `hale invariants`
 runs them now (mails nothing), `status --json` carries the last result and the panel shows an "Always true" card.
+
+
+## 20. Answers — the admin's standing instructions
+
+Added in 0.12.0 (Control Center plan, phase 1: "the admin answers a card from the phone without SSH"). An answer is
+one of a fixed set, each with a time limit, each recorded in the ledger with who gave it:
+
+| Answer | Effect | Limits |
+|---|---|---|
+| hold `<unit>` 1/3/7/30 days | the plan marks the step `wait` ("Held by the admin until ..."): no run does it, no mail asks for it | the unit must be in the current plan; security steps 7 days at most |
+| pause 1/3/7 days (resume) | scheduled runs (weekly/daily run, security updates) skip every unit, and the run's pending-reboot reboot | heal still runs; a run someone starts (Run now, Update + reboot) still runs |
+| snooze `<alert>` 7/30 days (unsnooze) | the problem stays open and on the panel, but is not mailed until then | must be an open problem |
+| accept `<known break>` (unaccept) | same as naming it in `[release] accept`: the release upgrade goes ahead | must be in `KNOWN_BREAKS`; the form needs a ticked box "the fix is ready" |
+| unblock | `hale release unblock`: a failed release upgrade may be tried again | |
+
+Where: `/var/lib/hale/answers.json`, written only by root. From the panel: the form becomes a request in the queue,
+the panel checks its shape (kind, a name of `[A-Za-z0-9:._@+/-]`, days from the list), then root (`hale panel take`)
+checks it again against the machine (the step is in the plan, the alert is open, the break is known) before applying
+it. Kin members can't answer: an answer from the kin queue is refused whatever `[kin] accept` says. From a terminal:
+`sudo hale answer <kind> [target] [--days N] [--confirm]`; `hale answer` alone shows what is in force.
+
+Things that keep answers honest: they expire by themselves; the weekly all-clear lists every one in force (a hold
+forgotten for months would hide a step); the plan-policy invariant doesn't count time spent paused, and is quiet while
+paused (nothing was promised); a broken answers.json means no answers (Hale goes back to its policy, never to "paused").
+

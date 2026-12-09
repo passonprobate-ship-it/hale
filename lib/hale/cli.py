@@ -48,8 +48,9 @@ def _analyse(cfg, args):
     e = _eol(cfg, args)
     findings = compare.compare(m, e, cfg)
     p = planmod.build(findings, cfg)
-    from . import kin
+    from . import answers, kin
     kin.apply_bad_news(p, cfg)
+    answers.apply_holds(p, cfg)
     return m, e, findings, p
 
 
@@ -161,10 +162,37 @@ def status_data(cfg):
             "last_run": {"time": last_run.get("time"), "result": last_run.get("result"),
                          "units": last_run.get("units", [])} if last_run else None,
             "timers": timers, "running": running,
-            "open_alerts": [{"key": k, "title": a.get("title"), "since": a.get("first_seen")} for k, a in sorted(alerts.items())],
+            "open_alerts": [{"key": k, "title": a.get("title"), "since": a.get("first_seen"), "text": (a.get("text") or "")[:3000]}
+                            for k, a in sorted(alerts.items())],
             "recent": recent, "kin": _kin_status(cfg), "shield": _shield_status(cfg),
             "panel": {"enabled": cfg.getbool("panel", "enabled", False), "port": cfg.getint("panel", "port", 8766)},
-            "invariants": _invariants(cfg)}
+            "invariants": _invariants(cfg), "answers": _answers(cfg), "software": st.get("software") or [],
+            "later": st.get("later") or [], "release": _release_answerable(cfg)}
+
+
+def _answers(cfg):
+    try:
+        from . import answers
+        return answers.summary(cfg)
+    except Exception:
+        return None
+
+
+def _release_answerable(cfg):
+    """What the panel may offer about the Ubuntu release: known breaks that apply (to accept) and a block."""
+    out = {"breaks": [], "blocked": None}
+    try:
+        from . import release, release_run
+        b = release_run.blocked(cfg, cfg.state_dir())
+        if b:
+            out["blocked"] = {"to": b.get("to"), "why": str(b.get("why") or "")[:300], "until": b.get("until")}
+        offer = release.offered(cfg.cache_dir())
+        if offer:
+            for k in release.known_breaks(cfg, release_run.target_version(offer)):
+                out["breaks"].append({"name": k["name"], "what": k["what"][:600]})
+    except Exception:
+        pass
+    return out
 
 
 def _shield_status(cfg):
@@ -471,7 +499,7 @@ def cmd_ledger(cfg, args):
             print(json.dumps(e, sort_keys=True))
         return 0
     for e in entries:
-        bits = [e["time"], e["event"].ljust(16), e.get("unit", "") if e["event"] not in ("healed", "panel") else e.get("what", "")]
+        bits = [e["time"], e["event"].ljust(16), e.get("unit", "") if e["event"] not in ("healed", "panel", "answer") else e.get("what", "")]
         if e["event"].startswith("kin-") and not e.get("unit"):
             bits[-1] = e.get("about") or e.get("member") or ""
         if e.get("reason"):
@@ -648,6 +676,36 @@ def cmd_self_update(cfg, args):
         log.close()
 
 
+def cmd_answer(cfg, args):
+    """The panel's answers from a terminal: hold, pause, snooze, accept... (root). No kind = show them."""
+    from . import answers
+    from .ledger import Ledger
+    if not args.kind:
+        a = answers.summary(cfg)
+        L = []
+        if a["pause"]:
+            L.append("scheduled runs paused until %s" % a["pause"]["until"])
+        L += ["hold    %-24s until %s  (%s)" % (k, v.get("until"), v.get("by")) for k, v in sorted(a["holds"].items())]
+        L += ["snooze  %-24s until %s  (%s)" % (k, v.get("until"), v.get("by")) for k, v in sorted(a["snoozes"].items())]
+        L += ["accept  %-24s since %s  (%s)" % (k, v.get("set"), v.get("by")) for k, v in sorted(a["accepts"].items())]
+        print("\n".join(L) if L else "No answers in force.")
+        return 0
+    if os.geteuid() != 0:
+        print("hale answer must run as root.")
+        return 2
+    by = "terminal (%s)" % (os.environ.get("SUDO_USER") or "root")
+    try:
+        said = answers.answer(cfg, args.kind, args.target, args.days, by=by, confirm=args.confirm)
+    except answers.AnswerError as e:
+        print("Not done: %s" % e)
+        return 1
+    Ledger(cfg.state_dir()).add("answer", ok=True, why=said, by=by, what="answer: %s (from %s)" % (said, by))
+    from . import panel
+    panel.publish(cfg)
+    print(said[0].upper() + said[1:] + ".")
+    return 0
+
+
 def cmd_selftest(cfg, args):
     from . import selfupdate
     ok, detail = selfupdate.selftest(selfupdate.HOME)
@@ -726,6 +784,14 @@ def main(argv=None):
     p.add_argument("--check", action="store_true", help="only say what would happen")
     p.add_argument("--force", action="store_true", help="install even if the release has not settled for delay_days")
     p.add_argument("--quiet", action="store_true")
+    p = sub.add_parser("answer", help="the panel's answers from here: hold | unhold | pause | resume | snooze | unsnooze "
+                                       "| accept | unaccept | unblock (no kind: show what is in force)")
+    p.set_defaults(fn=cmd_answer)
+    p.add_argument("kind", nargs="?", choices=["hold", "unhold", "pause", "resume", "snooze", "unsnooze", "accept",
+                                               "unaccept", "unblock"])
+    p.add_argument("target", nargs="?", help="a unit id (hold), an alert key (snooze), a known break (accept)")
+    p.add_argument("--days", type=int, help="1, 3, 7 or 30 (hold, pause, snooze)")
+    p.add_argument("--confirm", action="store_true", help="accept: the fix is ready")
     p = sub.add_parser("selftest", help="import every module and run the unit tests of this copy")
     p.set_defaults(fn=cmd_selftest)
     p = sub.add_parser("panel", help="the web panel: status | token | serve | take | publish")

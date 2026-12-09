@@ -7,10 +7,22 @@ import datetime
 import os
 import time
 
-from . import compare, dumps, eol, heal as healmod, inventory, mail, plan as planmod, probes, report, units, util
+from . import answers, compare, dumps, eol, heal as healmod, inventory, mail, plan as planmod, probes, report, units, util
 from .ledger import Ledger, Lock, RunLog, State
 
 LOG_DIR = "/var/log/hale"
+
+
+def software_rows(findings):
+    """The software table of the panel: one short row per finding."""
+    rows = []
+    for f in findings or []:
+        rows.append({"id": str(f.get("id"))[:80], "name": str(f.get("name") or f.get("id"))[:60],
+                     "installed": str(f.get("installed") or "")[:40],
+                     "available": str(f.get("available") or f.get("newer_line") or "")[:40],
+                     "status": f.get("status"), "eol": f.get("eol"), "basis": f.get("eol_basis"),
+                     "by": str(f.get("managed_by") or "")[:40], "count": f.get("count")})
+    return rows[:80]
 
 
 class Run(object):
@@ -89,8 +101,12 @@ class Run(object):
             util.write_json(os.path.join(self.state_dir, "status.json"), {
                 "server": self.cfg.name, "hale_version": util.HALE_VERSION, "generated_at": manifest["generated_at"],
                 "summary": compare.summarise(findings),
-                "units": [{"id": u["id"], "action": u["action"], "title": u["title"]} for u in plan["units"]],
-                "later": [str(x)[:300] for x in (plan.get("later") or [])[:30]]})
+                "units": [{"id": u["id"], "action": u["action"], "title": u["title"], "cls": u.get("cls"),
+                           "reboot": bool(u.get("reboot")), "disruptive": bool(u.get("disruptive")),
+                           "why": str(u.get("why") or "")[:300], "held": u.get("held"),
+                           "items": [str(i)[:120] for i in (u.get("items") or [])[:8]]} for u in plan["units"]],
+                "later": [str(x)[:300] for x in (plan.get("later") or [])[:30]],
+                "software": software_rows(findings)})
         except OSError:
             pass
 
@@ -190,8 +206,12 @@ class Run(object):
         plan = planmod.build(findings, self.cfg)
         from . import kin
         kin.apply_bad_news(plan, self.cfg)
+        answers.apply_holds(plan, self.cfg)
         self.write_status(manifest, findings, plan)
         in_win, win_end = self.in_window()
+        pause = None if now else answers.paused(self.cfg)
+        if pause:
+            self.say("scheduled runs are paused by the admin until %s; nothing changes in this run" % pause.get("until"))
         if now:
             in_win, win_end = True, util.now_utc() + datetime.timedelta(minutes=self.cfg.getint("window", "max_minutes", 90))
         result = "ok"
@@ -203,6 +223,8 @@ class Run(object):
                 why_skip = "left out of this run"
             elif u["action"] != "auto":
                 why_skip = "action is %s" % u["action"]
+            elif pause:
+                why_skip = "paused by the admin until %s" % pause.get("until")
             elif security_only and u["cls"] != "security":
                 why_skip = "security-only run"
             elif u["disruptive"] and not in_win:
@@ -252,6 +274,7 @@ class Run(object):
                 f2 = compare.compare(after, e, self.cfg)
                 p2 = planmod.build(f2, self.cfg)
                 kin.apply_bad_news(p2, self.cfg)
+                answers.apply_holds(p2, self.cfg)
                 self.write_status(after, f2, p2)
             except Exception as ex:  # a stale snapshot is better than a failed run
                 self.say("could not refresh the status after the run: %s" % ex)
@@ -277,7 +300,7 @@ class Run(object):
                 return 1
         elif result == "awaiting-reboot":
             self.reboot_after = True
-        elif in_win and not now and not only and not getattr(self, "no_reboot", False) and healer.reboot_pending(allow_reboot=True):
+        elif in_win and not now and not pause and not only and not getattr(self, "no_reboot", False) and healer.reboot_pending(allow_reboot=True):
             self.event("reboot", reason="a reboot was pending for over 7 days")
             self.reboot_after = True
         return {"ok": 0, "rolled-back": 1, "stuck": 3, "awaiting-reboot": 0, "busy": 4}.get(result, 0)

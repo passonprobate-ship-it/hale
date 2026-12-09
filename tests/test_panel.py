@@ -137,6 +137,21 @@ class PanelServer(unittest.TestCase):
         req = json.load(open(os.path.join(self.p.queue, files[0])))
         self.assertEqual((req["action"], req["from"]), ("run", "127.0.0.1"))
 
+    def test_answer_queued_only_in_the_fixed_shape(self):
+        sid, csrf, _ = self.login()
+        r, _ = self.req("POST", "/do", {"action": "answer", "kind": "hold", "target": "runtime:node", "days": "9",
+                                        "csrf": csrf}, cookie=sid)
+        self.assertEqual(r.status, 400)
+        r, _ = self.req("POST", "/do", {"action": "answer", "kind": "hold", "target": "$(id)", "days": "7",
+                                        "csrf": csrf}, cookie=sid)
+        self.assertEqual(r.status, 400)
+        self.assertEqual(os.listdir(self.p.queue), [])
+        r, _ = self.req("POST", "/do", {"action": "answer", "kind": "hold", "target": "runtime:node", "days": "30",
+                                        "csrf": csrf}, cookie=sid)
+        self.assertEqual(r.getheader("Location"), "/?asked=answer")
+        req = json.load(open(os.path.join(self.p.queue, os.listdir(self.p.queue)[0])))
+        self.assertEqual((req["action"], req["kind"], req["target"], req["days"]), ("answer", "hold", "runtime:node", 30))
+
     def test_unknown_action_and_cross_origin_refused(self):
         sid, csrf, _ = self.login()
         r, _ = self.req("POST", "/do", {"action": "rm -rf /", "csrf": csrf}, cookie=sid)

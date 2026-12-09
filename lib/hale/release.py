@@ -887,6 +887,11 @@ def _deb_lt(a, b):
 def known_breaks(cfg, to, installed=_installed_version, lt=_deb_lt):
     """The KNOWN_BREAKS that apply to this machine going to Ubuntu `to`, minus the ones the admin accepted."""
     accepted = {a.strip() for a in (cfg.get("release", "accept", "") or "").replace(",", " ").split()}
+    try:
+        from . import answers
+        accepted |= answers.accepted(cfg)     # accepted on the panel
+    except Exception:
+        pass
     out = []
     for b in KNOWN_BREAKS:
         if util.version_tuple(to or "0") < util.version_tuple(b["since"]):

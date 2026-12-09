@@ -56,6 +56,13 @@ machines. It is never committed.
   becomes an `email` unit inside the warning year (May 2028 for 24.04), or `auto` with `release_upgrade = auto`.
 - `report.py`: the plain-language report and the `hale plan` text.
 
+## Code map: answers (0.12.0)
+
+- `answers.py`: the admin's answers (DESIGN section 20): hold / pause / snooze / accept / unblock and their undo, in
+  `/var/lib/hale/answers.json`, each with a time limit. `apply_holds` runs after `kin.apply_bad_news` wherever a plan
+  is built; the engine skips every unit of a scheduled run while paused (`--now` runs ignore the pause); `mail.Alerts`
+  doesn't mail snoozed keys; `release.known_breaks` adds panel accepts. Panel: `answer` requests, checked twice.
+
 ## Code map: running, healing, mail
 
 - `engine.py`: `hale run`: lock, recover a unit left in flight, preflight (disk, dpkg --audit, clock, `apt-get update`),
