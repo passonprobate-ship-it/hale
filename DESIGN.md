@@ -565,7 +565,7 @@ Security, in layers (assume the network, a browser tab, or the panel process its
 | Who | A random token per machine in `/etc/hale/panel.token` (root 0600); the server sees only its SHA-256. 5 failed logins per address (30 overall) per 10 minutes, then it waits |
 | Session | HttpOnly, SameSite=Strict cookie, 12 hours, in memory only (a restart logs everyone out); a CSRF token in every form; POSTs with another Origin refused; 4 KB bodies |
 | Privilege | `hale-panel.service` runs as the `hale-panel` user in a systemd sandbox. It reads a snapshot root writes (`/var/lib/hale-panel/snapshot.json`, after every heal and run) and can only add a request file to `/var/lib/hale-panel/queue` (at most 20) |
-| Acting | `hale-panel-queue.path` starts `hale panel take` (root): each file is untrusted data and is deleted whatever it holds; only the four actions, each rate-limited (run and security: 10 min, heal: 2 min), started as their own systemd units; every request (done or refused) goes in the ledger with the client's address |
+| Acting | `hale-panel-queue.path` starts `hale panel take` (root): each file is untrusted data and is deleted whatever it holds; only the fixed actions and answers, each rate-limited (run and security: 10 min, heal: 2 min), started as their own systemd units; every request (done or refused) goes in the ledger with the client's address |
 
 So a stolen token, or a compromised panel process, can press the same buttons a person can, and give the same fixed
 answers (section 20), and nothing else.

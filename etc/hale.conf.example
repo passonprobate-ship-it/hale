@@ -79,7 +79,7 @@ pro_token_file = /etc/hale/pro.token           ; Ubuntu Pro token (ubuntu.com/pr
 restart = yes          ; after a runtime major (Node), pm2 reload the apps so the tests check them on the new runtime
 
 [panel]
-enabled = no            ; yes: a web page with this machine's health and four fixed buttons (hale-panel.service)
+enabled = no            ; yes: a web page with this machine's health, fixed buttons and answers (hale-panel.service)
 port = 8766
 listen = tailscale      ; tailscale | localhost | an address of this machine. Never a public one.
 allow =                 ; extra client networks besides the tailnet and loopback, e.g. 192.168.1.0/24

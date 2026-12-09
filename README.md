@@ -26,8 +26,10 @@ One copy runs on each server, with no central controller and nothing to sign up 
   or gets stuck. They only watch: a member can never change, upgrade, or log into another. A machine can opt
   in to being *asked* to press its own fixed buttons (heal, refresh...) from the kin overview page.
 - **A panel (optional).** A web page per machine on its Tailscale address: a heartbeat, what needs you,
-  what's waiting, the logbook, and four fixed buttons, plus a kin overview. Token login; the page itself can't
-  do anything as root.
+  what's waiting, a software table, the logbook, fixed buttons (run, update + reboot, security, heal, refresh),
+  and a kin overview. You answer Hale there: snooze a problem, hold an update, pause scheduled runs, accept a
+  release's known break once its fix is ready. Every answer expires by itself and is in the logbook. Token
+  login; the page itself can't do anything as root.
 - **Updates itself** from signed releases, after they have settled for 7 days, with a self-test and
   rollback.
 
@@ -78,6 +80,7 @@ sudo hale heartbeat      # send the weekly all-clear now;   sudo hale mail-test 
 sudo hale shield         # known flaws, safe hardening, break-in watch: check | scan | harden | undo | status
 sudo hale release        # Ubuntu release upgrade: status | backup | start | unblock
 sudo hale kin            # kin members, latency, clock offset, alerts;  check | note | keygen
+sudo hale answer         # the panel's answers from here: hold | pause | snooze | accept | unblock (+ undo)
 sudo hale panel          # the web panel: where it is; token [--new] shows or replaces the login token
 sudo hale self-update    # install a newer signed release once settled;  --check says what would happen
 hale selftest            # import every module and run the unit tests of this copy
