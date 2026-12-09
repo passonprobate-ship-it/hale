@@ -174,6 +174,13 @@ class RequestedRun(Base):
                                      props={self.S: {"ActiveState": "inactive"}})
         self.assertEqual(self.bad(res), [])     # under 40 minutes: it may still be waiting its turn
 
+    def test_lost_update_and_reboot_request_caught(self):
+        r = "hale-run-reboot.service"
+        res = self.c().requested_run(times={r: {"InactiveExitTimestamp": NOW - 3600}}, props={r: {"ActiveState": "inactive"}})
+        b = self.bad(res)
+        self.assertEqual(len(b), 1)
+        self.assertIn("hale-run-reboot.service", b[0]["text"])
+
 
 class SelfUpdate(Base):
     def test_failing_for_days_caught(self):
@@ -224,10 +231,18 @@ class ServicesAfterRun(Base):
     def test_service_down_after_a_run_caught(self):
         self.write("run-services.json", {"run": "r1", "services": ["nginx.service", "postgresql@18-main.service", "hale-kin.service"]})
         e = [{"event": "run-end", "run": "r1", "time": iso(NOW - 3600)}]
-        b = self.bad(self.c(entries=e).services_after_run(active={"nginx.service"}))
+        b = self.bad(self.c(entries=e).services_after_run(active={"nginx.service"}, on_demand=set()))
         self.assertEqual(len(b), 1)
         self.assertIn("postgresql@18-main.service", b[0]["text"])
         self.assertNotIn("hale-kin", b[0]["text"])
+
+    def test_on_demand_services_that_went_idle_are_not_a_break(self):
+        # SI 2026-12-08: fwupd + upower (Type=dbus, not enabled) ran 15 h, then went idle after a run
+        self.write("run-services.json", {"run": "r1", "services": ["nginx.service", "fwupd.service", "upower.service"]})
+        e = [{"event": "run-end", "run": "r1", "time": iso(NOW - 3600)}]
+        c = self.c(entries=e)
+        self.assertEqual(self.bad(c.services_after_run(active={"nginx.service"},
+                                                       on_demand={"fwupd.service", "upower.service"})), [])
 
     def test_outside_the_watch(self):
         self.write("run-services.json", {"run": "r1", "services": ["nginx.service"]})
@@ -240,6 +255,45 @@ class ServicesAfterRun(Base):
         self.write("run-services.json", {"run": "r1", "services": ["nginx.service"]})
         e = [{"event": "run-end", "run": "r1", "time": iso(NOW - 3600)}]
         self.assertEqual(self.bad(self.c(entries=e).services_after_run(active=set())), [])
+
+
+class SelfUpdateBusy(Base):
+    def test_busy_lock_named_instead_of_an_old_error(self):
+        self.write("update.json", {"last_ok": iso(NOW - 4 * DAY), "last_result": "current",
+                                   "last_error": "https://example.com/hale-release.json answered 404",
+                                   "last_busy": iso(NOW - DAY)})
+        b = self.bad(self.c().self_update(timer_enabled=True))
+        self.assertEqual(len(b), 1)
+        self.assertIn("holding the lock", b[0]["text"])
+        self.assertNotIn("404", b[0]["text"])
+
+    def test_newer_error_still_shown(self):
+        self.write("update.json", {"last_ok": iso(NOW - 4 * DAY), "last_busy": iso(NOW - 3 * DAY),
+                                   "last_error": "answered 404", "last_error_time": iso(NOW - DAY)})
+        b = self.bad(self.c().self_update(timer_enabled=True))
+        self.assertIn("404", b[0]["text"])
+
+
+class OnDemandServices(unittest.TestCase):
+    def test_steady_services_leave_out_long_running_on_demand_ones(self):
+        from hale import probes
+        show = ("Id=nginx.service\nUnitFileState=enabled\nActiveEnterTimestampMonotonic=1000000\nType=forking\nTriggeredBy=\n\n"
+                "Id=fwupd.service\nUnitFileState=static\nActiveEnterTimestampMonotonic=1000000\nType=dbus\nTriggeredBy=\n\n"
+                "Id=cups.service\nUnitFileState=disabled\nActiveEnterTimestampMonotonic=1000000\nType=notify\nTriggeredBy=cups.socket\n\n"
+                "Id=myapp.service\nUnitFileState=disabled\nActiveEnterTimestampMonotonic=1000000\nType=simple\nTriggeredBy=\n\n"
+                "Id=fresh.service\nUnitFileState=static\nActiveEnterTimestampMonotonic=99500000000\nType=simple\nTriggeredBy=\n")
+        calls = {"list": "nginx.service loaded active running x\nfwupd.service l a r x\ncups.service l a r x\n"
+                         "myapp.service l a r x\nfresh.service l a r x\n"}
+        def fake_run(cmd, timeout=None, **kw):
+            return (0, calls["list"] if "list-units" in cmd else show, "")
+        old_run, old_read = probes.util.run, probes.util.read_file
+        probes.util.run, probes.util.read_file = fake_run, lambda p, d=None: "100000.0 1"
+        try:
+            self.assertEqual(probes.steady_services(), ["myapp.service", "nginx.service"])
+            self.assertEqual(probes.on_demand(["fwupd.service", "cups.service", "myapp.service", "nginx.service"]),
+                             {"fwupd.service", "cups.service"})
+        finally:
+            probes.util.run, probes.util.read_file = old_run, old_read
 
 
 class Venvs(Base):

@@ -47,6 +47,7 @@ REPO_URL = "https://github.com/passonprobate-ship-it/hale"
 # The only things a panel can ask for. name -> (systemd unit or None, seconds between two of them, label)
 ACTIONS = {
     "run": ("hale-run-now.service", 600, "Run now"),
+    "run-reboot": ("hale-run-reboot.service", 600, "Update + reboot"),
     "security": ("hale-security.service", 600, "Security updates"),
     "heal": ("hale-heal.service", 120, "Heal"),
     "refresh": (None, 20, "Refresh"),
@@ -59,6 +60,7 @@ ACTION_SAID = {
     "kin-check": "Asked Hale to read every kin member's note now. This page updates in a few seconds.",
     "kin-ask": "Sent. The member checks the request itself, then does it if it accepts that from its kin.",
     "run": "Asked Hale to run now. It upgrades one tested step at a time and never reboots from here.",
+    "run-reboot": "Asked Hale to update now and reboot if an update needs it. If it reboots, this page is back in a few minutes.",
     "security": "Asked Hale for the security updates. They start within a minute.",
     "heal": "Asked Hale to heal. Failed services, full disks and the like get looked at now.",
     "refresh": "Asked Hale for a fresh look. The page updates in a few seconds.",
@@ -957,10 +959,11 @@ def render_panel(snap, csrf, flash=None, now=None):
     btns = []
     for name, (_, _, label) in ACTIONS.items():
         sub = {"run": "Upgrade now, one tested step at a time. Never reboots from here.",
+               "run-reboot": "Same, plus the kernel and the reboot that updates are waiting for.",
                "security": "Only Ubuntu's security updates.",
                "heal": "Fix what commonly breaks.",
                "refresh": "Take a fresh look at this page's facts."}[name]
-        busy = {"run": "hale-run-now", "security": "hale-security", "heal": "hale-heal"}.get(name) in running
+        busy = {"run": "hale-run-now", "run-reboot": "hale-run-reboot", "security": "hale-security", "heal": "hale-heal"}.get(name) in running
         btns.append('<form method="post" action="/do"><input type="hidden" name="csrf" value="%s">'
                     '<input type="hidden" name="action" value="%s"><button type="submit"%s>'
                     '<span class="b">%s%s</span><span class="s">%s</span></button></form>' % (

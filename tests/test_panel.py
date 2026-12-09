@@ -210,6 +210,11 @@ class Take(unittest.TestCase):
         self.assertEqual(os.listdir(self.p.queue), [])
         self.assertEqual(self.led.events[0]["by"], "100.64.0.10")
 
+    def test_update_and_reboot_starts_its_own_unit(self):
+        self.drop("1733000000000-0123456789abcdef.json", {"action": "run-reboot", "from": "100.64.0.10"})
+        self.take()
+        self.assertEqual(self.started, ["hale-run-reboot.service"])
+
     def test_hostile_files_are_removed_and_do_nothing(self):
         self.drop("1733000000000-0123456789abcdef.json", {"action": "shell", "cmd": "id"})
         self.drop("notours.json", {"action": "run"})

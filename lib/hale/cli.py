@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import sys
+import time
 
 from . import compare, config as configmod, eol, inventory, plan as planmod, report, util
 
@@ -147,7 +148,7 @@ def status_data(cfg):
                 nxt = " ".join(out[:4])
         timers[t.split(".")[0]] = {"enabled": en, "next": nxt or None}
     running = []
-    for s in ("hale-run-now.service", "hale-run.service", "hale-security.service", "hale-heal.service", "hale-shield.service"):
+    for s in ("hale-run-now.service", "hale-run-reboot.service", "hale-run.service", "hale-security.service", "hale-heal.service", "hale-shield.service"):
         if util.run(["systemctl", "is-active", s], timeout=10)[1].strip() in ("active", "activating"):
             running.append(s.split(".")[0])
     alerts = mail.Alerts(cfg).load()
@@ -583,13 +584,21 @@ def cmd_self_update(cfg, args):
     if not cfg.getbool("update", "enabled", True) and not args.force:
         print("self-update is off ([update] enabled = no)")
         return 0
+    st_path = os.path.join(cfg.state_dir(), "update.json")
     lock = Lock(cfg.state_dir())
-    if not lock.acquire():
-        print("a Hale run is in progress; trying again next time")
-        return 0
+    # wait for a run in progress: the daily timer fires at boot on a machine that was off, the same moment as
+    # the boot check, and gave up every day for 3 days on SPAWN (2026-12-05..08) without ever checking
+    deadline = time.time() + 30 * 60
+    while not lock.acquire():
+        if time.time() >= deadline:
+            print("a Hale run is in progress; trying again next time")
+            st = util.load_json(st_path, {}) or {}
+            st["last_busy"] = util.iso(util.now_utc())
+            util.write_json(st_path, st)
+            return 0
+        time.sleep(15)
     ledger = Ledger(cfg.state_dir())
     log = RunLog(engine.LOG_DIR, "update-" + util.now_utc().strftime("%Y%m%d"), echo=not args.quiet)
-    st_path = os.path.join(cfg.state_dir(), "update.json")
     st = util.load_json(st_path, {}) or {}
     problems = []
     try:
@@ -598,9 +607,12 @@ def cmd_self_update(cfg, args):
             st["last_ok"] = util.iso(util.now_utc())
             st["last_result"] = result
             st["why"] = why
+            for k in ("last_error", "last_error_time", "last_busy"):
+                st.pop(k, None)
         except selfupdate.UpdateError as e:
             result, why = "error", str(e)
             st["last_error"] = why
+            st["last_error_time"] = util.iso(util.now_utc())
             log.line("self-update: %s" % why)
             if "signature" in why or "does not match" in why:
                 problems.append({"key": "update:refused", "title": "Hale refused a release that failed its checks",

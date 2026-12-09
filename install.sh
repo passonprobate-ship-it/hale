@@ -33,7 +33,7 @@ install -d -m 0755 /var/cache/hale /var/cache/hale/debs
 install -d -m 0750 /var/log/hale
 
 # 3. systemd
-for u in hale-boot.service hale-run-now.service hale-run.service hale-run.timer hale-security.service hale-security.timer hale-heal.service hale-heal.timer hale-kin.service hale-kin-check.service hale-kin-check.timer hale-update.service hale-update.timer hale-release.service hale-release-deadline.service hale-release-deadline.timer hale-shield.service hale-shield.timer hale-panel.service hale-panel-queue.path hale-panel-queue.service; do
+for u in hale-boot.service hale-run-now.service hale-run-reboot.service hale-run.service hale-run.timer hale-security.service hale-security.timer hale-heal.service hale-heal.timer hale-kin.service hale-kin-check.service hale-kin-check.timer hale-update.service hale-update.timer hale-release.service hale-release-deadline.service hale-release-deadline.timer hale-shield.service hale-shield.timer hale-panel.service hale-panel-queue.path hale-panel-queue.service; do
     install -m 0644 "$src/systemd/$u" "/etc/systemd/system/$u"
 done
 # [window] day = any (no maintenance window): the full run is daily, not weekly; the all-clear stays weekly

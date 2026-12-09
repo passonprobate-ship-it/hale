@@ -1,0 +1,11 @@
+[Unit]
+Description=Hale run started by hand (dashboard or panel "Update + reboot"): now, and reboots if an update needs it
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/hale run --now --wait-lock 30
+SuccessExitStatus=4
+TimeoutStartSec=3h
+Nice=5

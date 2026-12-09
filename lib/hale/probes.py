@@ -48,12 +48,15 @@ def steady_services(min_age=900):
     """Running services that should stay running: enabled ones, plus any that have run for min_age seconds.
 
     On-demand services (D-Bus or socket activated, e.g. systemd-timedated) start when something asks and
-    exit when idle. They are 'static', not enabled, and young, so they are left out.
+    exit when idle. They are 'static', not enabled, and young, so they are left out. Some of them stay up for
+    hours before going idle (fwupd and upower ran 15 h on a VPS, then systemd stopped them), so a service that
+    is not enabled and is D-Bus or socket activated never counts, however long it has run.
     """
     names = running_services()
     if not names:
         return []
-    rc, out, _ = util.run(["systemctl", "show", "-p", "Id,UnitFileState,ActiveEnterTimestampMonotonic"] + names, timeout=30)
+    rc, out, _ = util.run(["systemctl", "show", "-p", "Id,UnitFileState,ActiveEnterTimestampMonotonic,Type,TriggeredBy"]
+                          + names, timeout=30)
     up = float((util.read_file("/proc/uptime", "0") or "0").split()[0])
     keep = []
     for block in out.strip().split("\n\n"):
@@ -64,9 +67,33 @@ def steady_services(min_age=900):
             age = up - int(f.get("ActiveEnterTimestampMonotonic", "0")) / 1e6
         except ValueError:
             age = 0
-        if f.get("UnitFileState") in ("enabled", "enabled-runtime", "alias", "indirect", "generated") or age >= min_age:
+        if f.get("UnitFileState") in ENABLED_STATES:
+            keep.append(f["Id"])
+        elif age >= min_age and not _activated(f):
             keep.append(f["Id"])
     return sorted(keep)
+
+
+ENABLED_STATES = ("enabled", "enabled-runtime", "alias", "indirect", "generated")
+
+
+def _activated(f):
+    """Started on demand by D-Bus or a socket/path/timer, so it may exit by itself when idle."""
+    return f.get("Type") == "dbus" or bool((f.get("TriggeredBy") or "").strip())
+
+
+def on_demand(names):
+    """The services among names that are not enabled and are started on demand (they may exit when idle)."""
+    names = [n for n in names if n]
+    if not names:
+        return set()
+    rc, out, _ = util.run(["systemctl", "show", "-p", "Id,UnitFileState,Type,TriggeredBy"] + names, timeout=30)
+    res = set()
+    for block in out.strip().split("\n\n"):
+        f = dict(l.split("=", 1) for l in block.splitlines() if "=" in l)
+        if f.get("Id") and f.get("UnitFileState") not in ENABLED_STATES and _activated(f):
+            res.add(f["Id"])
+    return res
 
 
 def pm2_users():

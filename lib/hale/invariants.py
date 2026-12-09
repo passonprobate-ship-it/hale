@@ -29,7 +29,7 @@ TIMERS = {
     "hale-update.timer": ("hale-update.service", 86400),
     "hale-run.timer": ("hale-run.service", 7 * 86400),
 }
-WATCHED_SERVICES = [s for s, _ in TIMERS.values()] + ["hale-run-now.service", "hale-boot.service", "hale-kin.service",
+WATCHED_SERVICES = [s for s, _ in TIMERS.values()] + ["hale-run-now.service", "hale-run-reboot.service", "hale-boot.service", "hale-kin.service",
                                                       "hale-panel.service", "hale-panel-queue.service"]
 
 CHECKS = ("vendor-sources", "timers", "requested-run", "self-update", "plan-policy", "services-after-run", "venvs")
@@ -230,25 +230,32 @@ class Checker(object):
     # ------------------------------------------------------------ 3. a requested run that never started
 
     def requested_run(self, times=None, props=None):
-        """Run now (dashboard, panel, a kin ask) starts hale-run-now.service; it waits up to 30 minutes for the run
-        lock. If the service started but no run began after it, the button press was lost."""
-        svc = "hale-run-now.service"
-        times = times if times is not None else systemd_times([svc], ["InactiveExitTimestamp"])
-        props = props if props is not None else systemd_props([svc], ["ActiveState"])
-        started = (times.get(svc) or {}).get("InactiveExitTimestamp")
-        if not started or (props.get(svc) or {}).get("ActiveState") in ("active", "activating"):
-            return [self._r("requested-run", "run-now", True, "no request waiting")]
-        if self.now - started < 40 * 60 or self.now - started > 7 * 86400:
-            return [self._r("requested-run", "run-now", True, "no lost request")]
-        ran = any(e.get("event") == "run-start" and (_ts(e.get("time")) or 0) >= started - 5 for e in self.entries())
-        if ran:
-            return [self._r("requested-run", "run-now", True, "the last requested run ran")]
-        return [self._r("requested-run", "run-now", False, "a requested Hale run never started",
-                        "Someone asked Hale to run now %s ago (the dashboard, the panel or a kin member), and "
-                        "hale-run-now.service started, but no run began after it.\n\nRisk: whoever pressed the button "
-                        "thinks the machine was brought up to date; it wasn't.\n\nWhat to do:\n"
-                        "  journalctl -u hale-run-now.service -n 30\n  sudo hale ledger -n 20\n"
-                        "  then press Run again, or: sudo systemctl start hale-run-now.service" % _ago(self.now - started))]
+        """Run now (dashboard, panel, a kin ask) starts hale-run-now.service, Update + reboot starts
+        hale-run-reboot.service; both wait up to 30 minutes for the run lock. If one started but no run began
+        after it, the button press was lost."""
+        svcs = ("hale-run-now.service", "hale-run-reboot.service")
+        times = times if times is not None else systemd_times(list(svcs), ["InactiveExitTimestamp"])
+        props = props if props is not None else systemd_props(list(svcs), ["ActiveState"])
+        out, said = [], "no request waiting"
+        for svc in svcs:
+            key = svc[len("hale-"):-len(".service")]
+            started = (times.get(svc) or {}).get("InactiveExitTimestamp")
+            if not started or (props.get(svc) or {}).get("ActiveState") in ("active", "activating"):
+                continue
+            if self.now - started < 40 * 60 or self.now - started > 7 * 86400:
+                said = "no lost request" if said == "no request waiting" else said
+                continue
+            if any(e.get("event") == "run-start" and (_ts(e.get("time")) or 0) >= started - 5 for e in self.entries()):
+                said = "the last requested run ran"
+                continue
+            out.append(self._r("requested-run", key, False, "a requested Hale run never started",
+                               "Someone asked Hale to run now %s ago (the dashboard, the panel or a kin member), and "
+                               "%s started, but no run began after it.\n\nRisk: whoever pressed the button "
+                               "thinks the machine was brought up to date; it wasn't.\n\nWhat to do:\n"
+                               "  journalctl -u %s -n 30\n  sudo hale ledger -n 20\n"
+                               "  then press the button again, or: sudo systemctl start %s" % (
+                                   _ago(self.now - started), svc, svc, svc)))
+        return out or [self._r("requested-run", "run-now", True, said)]
 
     # ------------------------------------------------------------ 4. self-update
 
@@ -274,8 +281,15 @@ class Checker(object):
                 _ago(self.now - (last_ok or first_err))),
                 "The daily self-update check keeps failing:\n  %s\n\nRisk: Hale stays at %s and misses its own fixes.\n\n"
                 "What to do:  sudo hale self-update --check   and   [update] in /etc/hale/hale.conf" % (
-                    st.get("last_error") or "(no error recorded)", util.HALE_VERSION))]
+                    self._update_why(st), util.HALE_VERSION))]
         return [self._r("self-update", "all", True, "ok")]
+
+    @staticmethod
+    def _update_why(st):
+        busy, err = _ts(st.get("last_busy")), _ts(st.get("last_error_time"))
+        if busy and (not err or busy >= err):
+            return "each check found another Hale job holding the lock and waited 30 minutes for it (last: %s)" % st["last_busy"]
+        return st.get("last_error") or "(no error recorded)"
 
     # ------------------------------------------------------------ 5. the plan against the policy
 
@@ -329,7 +343,7 @@ class Checker(object):
 
     # ------------------------------------------------------------ 6. services up before a run, down after
 
-    def services_after_run(self, active=None):
+    def services_after_run(self, active=None, on_demand=None):
         """The engine notes the steady services when a run starts (run-services.json). For 2 days after the run ends,
         each of them must still be running. A unit's own tests catch most of this; this catches the rest (a service
         that died minutes after the run, or one a reboot didn't bring back)."""
@@ -346,6 +360,11 @@ class Checker(object):
             active = set(probes.running_services())
         ignore = set((self.cfg.get("heal", "ignore_services", "") or "").replace(",", " ").split())
         gone = [s for s in before if s not in active and s not in ignore and not s.startswith("hale")]
+        if gone:   # D-Bus/socket-started services exit when idle (fwupd, upower): not a break
+            if on_demand is None:
+                from . import probes
+                on_demand = probes.on_demand(gone)
+            gone = [s for s in gone if s not in on_demand]
         if not gone:
             return [self._r("services-after-run", "all", True, "all %d services from before the last run are up" % len(before))]
         return [self._r("services-after-run", "down", False, "%d service%s running before the last Hale run %s not running now" % (
