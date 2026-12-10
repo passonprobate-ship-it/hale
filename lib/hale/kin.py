@@ -48,7 +48,10 @@ NOTE_DIR = "/var/lib/hale-kin"
 NOTE_FILE = os.path.join(NOTE_DIR, "note.json")
 ASK_DIR = os.path.join(NOTE_DIR, "asks")   # the kin server drops accepted asks here; root (hale panel take) acts
 ASK_PATH = "/hale/ask"
-ASK_ACTIONS = ("run", "security", "heal", "refresh")
+ASK_ACTIONS = ("run", "security", "heal", "refresh", "pause-1", "pause-3", "pause-7", "resume")
+# What [kin] accept may name. "pause" lets the kin pause this machine's scheduled runs 1/3/7 days and resume them.
+ACCEPT_WORDS = ("run", "security", "heal", "refresh", "pause")
+PAUSE_ASKS = {"pause-1": 1, "pause-3": 3, "pause-7": 7}
 ASK_NAME = re.compile(r"^[0-9]{10,13}-[0-9a-f]{16}\.json$")
 SERVE_USER = "hale-kin"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
@@ -69,8 +72,23 @@ def sign_request(key, t, nonce):
 
 
 def accepted(cfg):
-    """What this machine lets its kin ask for ([kin] accept): a subset of the four panel actions. Default none."""
-    return [a for a in (x.strip().lower() for x in (cfg.get("kin", "accept") or "").split(",")) if a in ASK_ACTIONS]
+    """What this machine lets its kin ask for ([kin] accept): words from ACCEPT_WORDS. Default none."""
+    return [a for a in (x.strip().lower() for x in (cfg.get("kin", "accept") or "").split(",")) if a in ACCEPT_WORDS]
+
+
+def accept_word(action):
+    """The [kin] accept word that covers an ask: pause-1/3/7 and resume are all "pause"."""
+    return "pause" if action in PAUSE_ASKS or action == "resume" else action
+
+
+def _paused_until(cfg):
+    """When this machine's pause on scheduled runs ends (for the kin overview), or None."""
+    try:
+        from . import answers
+        p = answers.paused(cfg)
+        return p.get("until") if p else None
+    except Exception:
+        return None
 
 
 def sign_ask(key, payload):
@@ -94,7 +112,7 @@ def check_ask(key, req, accept, seen, now=None):
         raise ValueError("bad asker name")
     if payload["action"] not in ASK_ACTIONS:
         raise ValueError("not an action anyone can ask for")
-    if payload["action"] not in accept:
+    if accept_word(payload["action"]) not in accept:
         raise ValueError("this machine does not accept %s from its kin ([kin] accept)" % payload["action"])
     for n, ts in list(seen.items()):
         if now - ts > 2 * SKEW:
@@ -203,6 +221,7 @@ class Kin(object):
             "bad": bad_from_ledger(entries, now=now),
             "sent": sent,
             "accepts": accepted(self.cfg),
+            "paused": _paused_until(self.cfg),
             "panel": self.cfg.getint("panel", "port", 8766) if self.cfg.getbool("panel", "enabled", False) else None,
             "units": [{"id": u.get("id"), "action": u.get("action")} for u in (st.get("units") or [])[:20]],
         }

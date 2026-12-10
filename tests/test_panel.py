@@ -488,3 +488,85 @@ class KinPageServer(PanelServer):
         self.assertEqual(r.getheader("Location"), "/kin?asked=kin-ask")
         req = json.load(open(os.path.join(self.p.queue, os.listdir(self.p.queue)[0])))
         self.assertEqual((req["action"], req["member"], req["ask"]), ("kin-ask", "100.64.0.11", "heal"))
+
+
+# ---------------------------------------------------------------- kin pause / resume (0.13.0)
+
+from hale import answers as answers_mod  # noqa: E402
+
+
+class KinPauseWords(unittest.TestCase):
+    def test_pause_word_covers_pause_and_resume(self):
+        for a in ("pause-1", "pause-3", "pause-7", "resume"):
+            self.assertEqual(kin.accept_word(a), "pause")
+        self.assertEqual(kin.accept_word("heal"), "heal")
+        self.assertEqual(kin.accepted(Cfg("/x", {("kin", "accept"): "heal, pause, pause-30"})), ["heal", "pause"])
+
+    def test_check_ask_needs_pause_accepted(self):
+        k = b"k" * 64
+        p = {"t": int(time.time()), "n": "ab" * 16, "action": "pause-3", "from": "web1"}
+        with self.assertRaises(ValueError):
+            kin.check_ask(k, dict(p, s=kin.sign_ask(k, p)), ["heal"], {})
+        self.assertEqual(kin.check_ask(k, dict(p, s=kin.sign_ask(k, p)), ["pause"], {})["action"], "pause-3")
+        q = dict(p, action="pause-30", n="cd" * 16)                     # not a fixed length
+        with self.assertRaises(ValueError):
+            kin.check_ask(k, dict(q, s=kin.sign_ask(k, q)), ["pause"], {})
+
+
+class TakeKinPause(TakeKin):
+    def setUp(self):
+        TakeKin.setUp(self)
+        self.cfg.vals[("kin", "accept")] = "heal, pause"
+
+    def test_pause_from_kin_pauses_then_resume_resumes(self):
+        self.drop_ask("1733000000000-0123456789abcdef.json", {"action": "pause-3", "from": "100.64.0.11", "asker": "bravo"})
+        done = self.take()
+        self.assertEqual(done, [("pause-3", True, "paused scheduled runs for 3 days")])
+        p = answers_mod.paused(self.cfg)
+        self.assertEqual(p["by"], "kin bravo at 100.64.0.11")
+        self.assertEqual(self.started, [])                              # no unit started: it only pauses
+        self.drop_ask("1733000000001-0123456789abcdef.json", {"action": "resume", "from": "100.64.0.11", "asker": "bravo"})
+        self.assertEqual(self.take(now=1100.0)[0][1], True)
+        self.assertIsNone(answers_mod.paused(self.cfg))
+
+    def test_pause_refused_without_the_accept_word(self):
+        self.cfg.vals[("kin", "accept")] = "heal"
+        self.drop_ask("1733000000000-0123456789abcdef.json", {"action": "pause-7", "from": "100.64.0.11", "asker": "bravo"})
+        self.assertFalse(self.take()[0][1])
+        self.assertIsNone(answers_mod.paused(self.cfg))
+
+    def test_kin_still_cannot_send_other_answers(self):
+        for i, req in enumerate(({"action": "answer", "kind": "pause", "days": 7}, {"action": "pause-30"},
+                                 {"action": "answer", "kind": "snooze", "target": "x", "days": 30})):
+            self.drop_ask("173300000000%d-0123456789abcdef.json" % i, dict(req, **{"from": "100.64.0.11", "asker": "b"}))
+        self.assertEqual([d[1] for d in self.take()], [False, False, False])
+        self.assertIsNone(answers_mod.paused(self.cfg))
+
+    def test_panel_forwards_pause_ask_rate_limited(self):
+        self.drop("1733000000000-0123456789abcdef.json", {"action": "kin-ask", "member": "100.64.0.11", "ask": "pause-1"})
+        self.drop("1733000000001-0123456789abcdef.json", {"action": "kin-ask", "member": "100.64.0.11", "ask": "pause-1"})
+        self.take()
+        self.assertEqual(self.asked, [("100.64.0.11", "pause-1")])
+
+
+class KinPausePage(unittest.TestCase):
+    NOW = KinPage.NOW
+
+    def snap(self, **m):
+        s = json.loads(json.dumps(KIN_SNAP))
+        s["kin_view"]["members"][0].update(dict(open=[], accepts=["heal", "pause"]), **m)
+        return s
+
+    def test_pause_buttons_when_not_paused(self):
+        page = panel.render_kin(self.snap(), "c", now=self.NOW)
+        for d in (1, 3, 7):
+            self.assertIn('name="ask" value="pause-%d"' % d, page)
+        self.assertNotIn('value="resume"', page)
+
+    def test_resume_button_and_tone_when_paused(self):
+        s = self.snap(paused="2026-12-06T15:30:00Z")
+        page = panel.render_kin(s, "c", now=self.NOW)
+        self.assertIn('name="ask" value="resume"', page)
+        self.assertNotIn('value="pause-1"', page)
+        self.assertIn("Paused until 6 Dec 2026", page)
+        self.assertEqual(panel.member_tone(s["kin_view"]["members"][0], self.NOW, 36 * 3600)[0], "wait")

@@ -52,6 +52,7 @@ ACTIONS = {
     "heal": ("hale-heal.service", 120, "Heal"),
     "refresh": (None, 20, "Refresh"),
 }
+KIN_ASK_GAP = 20   # seconds between two pause/resume asks
 # Panel-only extras (not on the main page's button row)
 EXTRA = {
     "kin-check": ("hale-kin-check.service", 60, "Check the kin now"),
@@ -159,7 +160,8 @@ def kin_view(cfg):
                      for o in (b.get("open") or [])[:12] if isinstance(o, dict)],
             "outbox": b.get("outbox") if isinstance(b.get("outbox"), int) else 0,
             "waiting": len([u for u in (b.get("units") or [])[:20] if isinstance(u, dict) and u.get("action") in ("auto", "email")]),
-            "accepts": [a for a in (b.get("accepts") or [])[:8] if a in kinmod.ASK_ACTIONS],
+            "accepts": [a for a in (b.get("accepts") or [])[:8] if a in kinmod.ACCEPT_WORDS],
+            "paused": c(b.get("paused"), 25) if _ts(b.get("paused")) else None,
             "panel": port if isinstance(port, int) and 0 < port < 65536 else None,
         })
     return out
@@ -289,11 +291,24 @@ def take(cfg, paths=None, start=None, ledger=None, now=None, ask=None, unblock=N
         if source == "kin":
             asker = kinmod.clean(req.get("asker"), 40) or "?"
             by = "kin %s at %s" % (asker, by)
-            if action not in accept:
+            if action not in kinmod.ASK_ACTIONS or kinmod.accept_word(action) not in accept:
                 note(str(action)[:20] if action in kinmod.ASK_ACTIONS else "?", False,
                      "this machine does not accept that from its kin", by)
                 continue
-        if action in ACTIONS or action in EXTRA:
+        if source == "kin" and (action in kinmod.PAUSE_ASKS or action == "resume"):
+            # the one answer the kin may give, and only with "pause" in [kin] accept (DESIGN.md section 20)
+            from . import answers as ansmod
+            if limited("kin-pause", KIN_ASK_GAP):
+                note(action, False, "asked again within %d s" % KIN_ASK_GAP, by)
+                continue
+            try:
+                said = ansmod.answer(cfg, "pause" if action != "resume" else "resume", None,
+                                     kinmod.PAUSE_ASKS.get(action), by=by)
+                note(action, True, said, by)
+                refresh = True
+            except ansmod.AnswerError as e:
+                note(action, False, str(e), by)
+        elif action in ACTIONS or action in EXTRA:
             unit, gap, _ = ACTIONS.get(action) or EXTRA[action]
             if limited(action, gap):
                 note(action, False, "asked again within %d s" % gap, by)
@@ -322,8 +337,9 @@ def take(cfg, paths=None, start=None, ledger=None, now=None, ask=None, unblock=N
             if member not in members or what not in kinmod.ASK_ACTIONS:
                 note("kin-ask", False, "not a member, or not an action", by)
                 continue
-            if limited("kin-ask|%s|%s" % (member, what), ACTIONS[what][1]):
-                note("kin-ask", False, "%s on %s asked again within %d s" % (what, member, ACTIONS[what][1]), by)
+            gap = ACTIONS[what][1] if what in ACTIONS else KIN_ASK_GAP
+            if limited("kin-ask|%s|%s" % (member, what), gap):
+                note("kin-ask", False, "%s on %s asked again within %d s" % (what, member, gap), by)
                 continue
             try:
                 ask(member, what)
@@ -1310,6 +1326,8 @@ def member_tone(m, now, quiet_s):
         return "need", "Needs you (%d)." % n
     if m.get("fails_in_a_row"):
         return "wait", "Not answering lately."
+    if m.get("paused"):
+        return "wait", "Paused until %s." % _day(m["paused"])
     lr = m.get("last_run") or {}
     if lr.get("result") not in (None, "", "ok"):
         return "wait", "Last run %s." % lr.get("result")
@@ -1325,6 +1343,8 @@ def _member_card(m, csrf, now, quiet_s, i):
              ("last run", "%s %s" % (ago(lr.get("time"), now), lr.get("result") or "") if lr else "never"),
              ("seen", "%s%s" % (ago(m.get("last_seen"), now), " · %d ms" % m["ms"] if m.get("ms") else "")),
              ("waiting", "%d step%s" % (m.get("waiting", 0), "" if m.get("waiting") == 1 else "s"))]
+    if m.get("paused"):
+        facts.append(("paused", "scheduled runs until %s" % _day(m["paused"])))
     if m.get("outbox"):
         facts.append(("outbox", "%d mail stuck" % m["outbox"]))
     if m.get("error") and m.get("fails_in_a_row"):
@@ -1333,19 +1353,28 @@ def _member_card(m, csrf, now, quiet_s, i):
     opn = "".join('<li><span class="dot need-c"></span><div><div class="t">%s</div><div class="m">since %s</div></div></li>' % (
         E(o.get("title") or ""), ago(o.get("since"), now)) for o in m.get("open") or [])
     btns = []
+
+    def kin_btn(a, label, primary=False):
+        btns.append('<form method="post" action="/do"><input type="hidden" name="csrf" value="%s">'
+                    '<input type="hidden" name="action" value="kin-ask"><input type="hidden" name="back" value="kin">'
+                    '<input type="hidden" name="member" value="%s"><input type="hidden" name="ask" value="%s">'
+                    '<button type="submit"%s><span class="b">%s</span></button></form>' % (
+                        E(csrf), E(m["address"]), a, ' class="primary"' if primary else "", E(label)))
     for a in ("heal", "security", "refresh", "run"):
         if a in (m.get("accepts") or []):
-            btns.append('<form method="post" action="/do"><input type="hidden" name="csrf" value="%s">'
-                        '<input type="hidden" name="action" value="kin-ask"><input type="hidden" name="back" value="kin">'
-                        '<input type="hidden" name="member" value="%s"><input type="hidden" name="ask" value="%s">'
-                        '<button type="submit"%s><span class="b">%s</span></button></form>' % (
-                            E(csrf), E(m["address"]), a, ' class="primary"' if a == "run" else "", E(ACTIONS[a][2])))
+            kin_btn(a, ACTIONS[a][2], primary=(a == "run"))
+    if "pause" in (m.get("accepts") or []):
+        if m.get("paused"):
+            kin_btn("resume", "Resume runs", primary=True)
+        else:
+            for d in (1, 3, 7):
+                kin_btn("pause-%d" % d, "Pause %d day%s" % (d, "" if d == 1 else "s"))
     if m.get("panel"):
         host = m["address"] if ":" not in m["address"] else "[%s]" % m["address"]
         btns.append('<a class="go" href="http://%s:%d/" rel="noopener noreferrer">its panel &#8599;</a>' % (E(host), m["panel"]))
     tail = ('<div class="mini">%s</div>' % "".join(btns)) if btns else ""
     if not m.get("accepts"):
-        tail += '<p class="note">It accepts no buttons from its kin. To allow some, on it: [kin] accept = heal, security, refresh, run</p>'
+        tail += '<p class="note">It accepts no buttons from its kin. To allow some, on it: [kin] accept = heal, security, refresh, run, pause</p>'
     return ('<article class="member t-%s rise" style="--i:%d"><div class="label">kin member</div>'
             '<div class="nm">%s</div><div class="ad">%s</div><div class="hd">%s</div>%s<dl class="facts">%s</dl>%s%s</article>' % (
                 tone, i, E(m.get("name") or m["address"]), E(m["address"]), E(head), _beat_svg(tone), dl,

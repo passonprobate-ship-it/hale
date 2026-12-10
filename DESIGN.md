@@ -456,6 +456,14 @@ its own `[kin] accept` (any of `heal, security, refresh, run`; **default: none**
 actions, the same rate limits, a `panel` ledger entry naming the asker. The signed reply echoes the nonce. An ask
 can never carry a panel-only request (`kin-ask`, `kin-check`), so asks don't chain from machine to machine.
 
+**Pause and resume (0.13.0).** With `pause` in its `[kin] accept`, a member also takes the asks `pause-1`, `pause-3`,
+`pause-7` and `resume`: the same pause as the panel's answer (section 20; scheduled runs change nothing, heal and a
+run someone starts still run), recorded with `by = kin <asker> at <address>`, at most one every 20 s. Only these
+fixed lengths travel: the ask carries no free days, target or text. Each note says until when its machine is
+paused (`paused`), so the `/kin` card shows "Paused until ..." with Resume, or Pause 1/3/7 days. Members older than
+0.13.0 refuse the new actions ("not an action anyone can ask for"). Use: holding the whole kin still for a few days
+(a trip, a launch, a migration) from one page.
+
 ## 12. Self-update
 
 - Hale updates itself from tagged releases in its GitHub repository (or a tarball URL in the config), checked by signature (minisign/ssh-keygen -Y verify; the public key ships with Hale).
@@ -626,7 +634,8 @@ one of a fixed set, each with a time limit, each recorded in the ledger with who
 Where: `/var/lib/hale/answers.json`, written only by root. From the panel: the form becomes a request in the queue,
 the panel checks its shape (kind, a name of `[A-Za-z0-9:._@+/-]`, days from the list), then root (`hale panel take`)
 checks it again against the machine (the step is in the plan, the alert is open, the break is known) before applying
-it. Kin members can't answer: an answer from the kin queue is refused whatever `[kin] accept` says. From a terminal:
+it. Kin members can't answer, with one opt-in exception: pause/resume (fixed 1/3/7 days) when the machine has
+`pause` in `[kin] accept` (section 11, "Pause and resume"); any other answer from the kin queue is refused. From a terminal:
 `sudo hale answer <kind> [target] [--days N] [--confirm]`; `hale answer` alone shows what is in force.
 
 Things that keep answers honest: they expire by themselves; the weekly all-clear lists every one in force (a hold

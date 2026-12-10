@@ -24,7 +24,7 @@ One copy runs on each server, with no central controller and nothing to sign up 
   sources back.
 - **Kin (optional).** Machines watch each other over Tailscale and tell an admin when one goes quiet
   or gets stuck. They only watch: a member can never change, upgrade, or log into another. A machine can opt
-  in to being *asked* to press its own fixed buttons (heal, refresh...) from the kin overview page.
+  in to being *asked* to press its own fixed buttons (heal, refresh, pause/resume scheduled runs...) from the kin overview page.
 - **A panel (optional).** A web page per machine on its Tailscale address: a heartbeat, what needs you,
   what's waiting, a software table, the logbook, fixed buttons (run, update + reboot, security, heal, refresh),
   and a kin overview. You answer Hale there: snooze a problem, hold an update, pause scheduled runs, accept a
