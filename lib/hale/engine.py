@@ -191,6 +191,10 @@ class Run(object):
                             {"run": self.run_id, "time": util.iso(util.now_utc()), "services": base.get("services") or []})
         except OSError:
             pass
+        for n, why in sorted((base.get("skipped_tests") or {}).items()):
+            self.say("server test %s skipped: %s" % (n, why))
+        if base.get("skipped_tests"):
+            self.event("tests-skipped", tests=base["skipped_tests"])
         bad = ["server test %s fails" % n for n, passed in base["tests"].items() if not passed]
         bad += ["%s config test fails" % k for k, passed in base["web_config"].items() if not passed]
         if bad:

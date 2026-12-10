@@ -11,6 +11,9 @@ Server tests come from the config:
   [test:<name>]
   url = https://example.com/up      ; with optional expect = 200 and contains = text
   command = /path/to/check --flag  ; exit 0 = pass (run without a shell; split on spaces)
+  app = myapp                      ; optional: the PM2 process it tests (default: the test's own name)
+A test whose PM2 app was stopped by an admin (`pm2 stop`, status "stopped") is skipped and said so:
+a stopped app is a choice, not a failure. A crashed app ("errored") still fails its test.
 """
 import fnmatch
 import json
@@ -106,7 +109,8 @@ def pm2_users():
     return sorted(users)
 
 
-def pm2_online():
+def pm2_processes():
+    """{user: {process name: PM2 status}} for every user running a PM2 daemon."""
     res = {}
     for user in pm2_users():
         if os.geteuid() == 0 and user != "root":
@@ -119,7 +123,28 @@ def pm2_online():
             procs = json.loads(out[out.find("["):]) if "[" in out else []
         except ValueError:
             procs = []
-        res[user] = sorted(p.get("name") for p in procs if p.get("pm2_env", {}).get("status") == "online")
+        res[user] = {p.get("name"): p.get("pm2_env", {}).get("status") for p in procs if p.get("name")}
+    return res
+
+
+def pm2_online(procs=None):
+    procs = pm2_processes() if procs is None else procs
+    return {user: sorted(n for n, st in ps.items() if st == "online") for user, ps in procs.items()}
+
+
+def stopped_on_purpose(tests, procs):
+    """{test name: reason} for tests whose app an admin stopped in PM2 (`pm2 stop`: status "stopped").
+
+    A test belongs to the PM2 process named by its `app =` key, or else to the one with the test's own name.
+    A crash leaves "errored" (or restarts), never "stopped", so a crashed app's test still runs and fails.
+    """
+    res = {}
+    for t in tests:
+        app = t.get("app") or t["name"]
+        for user, ps in sorted(procs.items()):
+            if ps.get(app) == "stopped":
+                res[t["name"]] = "PM2 app %s (user %s) is stopped on purpose" % (app, user)
+                break
     return res
 
 
@@ -168,10 +193,11 @@ def config_tests(config):
         s = config.cp[sec]
         if s.get("url"):
             tests.append({"name": name, "kind": "http", "url": s.get("url"), "expect": int(s.get("expect", "200")),
-                          "contains": s.get("contains", ""), "timeout": int(s.get("timeout", "15"))})
+                          "contains": s.get("contains", ""), "timeout": int(s.get("timeout", "15")),
+                          "app": s.get("app", "").strip()})
         elif s.get("command"):
             tests.append({"name": name, "kind": "command", "command": s.get("command"),
-                          "timeout": int(s.get("timeout", "120"))})
+                          "timeout": int(s.get("timeout", "120")), "app": s.get("app", "").strip()})
     return tests
 
 
@@ -199,13 +225,17 @@ def run_test(t):
 
 
 def baseline(config=None):
+    procs = pm2_processes()
+    tests = config_tests(config)
+    skipped = stopped_on_purpose(tests, procs)
     return {
         "services": steady_services(),
-        "pm2": pm2_online(),
+        "pm2": pm2_online(procs),
         "ports": listening_ports(),
         "web_config": web_config_ok(),
         "disk_mem": disk_mem(),
-        "tests": {t["name"]: run_test(t)[0] for t in config_tests(config)},
+        "tests": {t["name"]: run_test(t)[0] for t in tests if t["name"] not in skipped},
+        "skipped_tests": skipped,
         "addons": _addons_baseline(config),
     }
 
@@ -243,7 +273,8 @@ def _check_once(base, config, extra):
     for s in base.get("services", []):
         if s not in now_running and not _ignored(s, extra):
             fails.append("service %s was running before and is not running now" % s)
-    now_pm2 = pm2_online()
+    procs = pm2_processes()
+    now_pm2 = pm2_online(procs)
     for user, names in base.get("pm2", {}).items():
         for n in names:
             if n not in now_pm2.get(user, []):
@@ -262,7 +293,12 @@ def _check_once(base, config, extra):
     if base.get("addons"):
         from . import apps
         fails += apps.check(base["addons"])
-    for t in config_tests(config):
+    tests = config_tests(config)
+    # skipped only if it was skipped before the unit too and its app is still stopped
+    still_stopped = stopped_on_purpose(tests, procs)
+    for t in tests:
+        if t["name"] in base.get("skipped_tests", {}) and t["name"] in still_stopped:
+            continue
         ok, detail = run_test(t)
         if not ok and base.get("tests", {}).get(t["name"], True):
             fails.append("server test %s failed: %s" % (t["name"], detail))

@@ -337,6 +337,13 @@ A unit is kept only if every test passes, both after the unit and again after a 
 Examples: the app's own release checks, a test login, `node -e "require('node-pty')"`
 for each app with native add-ons.
 
+**A stopped app is a choice, not a failure (0.12.1).** A server test that belongs to a PM2 app (its `app =` key, or
+else a PM2 process with the test's own name) is skipped while that app's PM2 status is `stopped`, which only
+`pm2 stop` gives; a crash leaves `errored` or restarts, so a crashed app still fails its test. The run log, the
+ledger (`tests-skipped`) and the weekly all-clear name every skipped test. After a unit, a test is skipped only if it
+was skipped before the unit too and its app is still stopped. Found on a real server: an admin stopped an unused
+app, its test failed every baseline, and two days of runs (security updates included) refused to start.
+
 ## 9. Healing
 
 Each run (and a light check every 15 minutes):

@@ -297,6 +297,16 @@ def notify(cfg, source, problems, log=None):
     return ok, detail
 
 
+def skipped_tests(ledger_entries):
+    """The server tests the latest run skipped because their PM2 app was stopped on purpose."""
+    for e in reversed(ledger_entries):
+        if e.get("event") == "tests-skipped":
+            return e.get("tests") or {}
+        if e.get("event") == "run-start":
+            return {}
+    return {}
+
+
 def heartbeat_text(cfg, report_text, ledger_entries, open_alerts, cleared):
     """The weekly all-clear (or not-quite-clear) message."""
     week_ago = util.now_utc() - util.datetime.timedelta(days=7)
@@ -325,6 +335,10 @@ def heartbeat_text(cfg, report_text, ledger_entries, open_alerts, cleared):
                                                        (": " + ", ".join(kept)) if kept else ""))
     if rolled:
         L.append("It rolled back %d that failed its tests: %s." % (len(rolled), ", ".join(rolled)))
+    skipped = skipped_tests(ledger_entries)
+    if skipped:
+        L.append("Server tests skipped (their app is stopped on purpose; they run again once it is started): "
+                 + "; ".join("%s (%s)" % (n, why) for n, why in sorted(skipped.items())) + ".")
     if cleared:
         L.append("Fixed since the last all-clear: " + "; ".join(c["title"] for c in cleared) + ".")
     try:

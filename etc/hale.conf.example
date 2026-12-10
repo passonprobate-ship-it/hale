@@ -113,3 +113,14 @@ delay_days = 7                               ; install a release this long after
 ;venv_dirs = /srv/tools  ; more folders with Python venvs to rebuild on the new Python (app folders are found)
 ; /etc/hale/release-after.d/*: the admin's own steps after the upgrade, before the tests (root-owned, executable;
 ; get HALE_FROM / HALE_TO). A failing one fails the upgrade.
+
+; Your own tests: every unit is kept only if they pass (and the machine must pass them before any change).
+;[test:site]
+;url = https://www.example.com/
+;expect = 200
+;[test:myapp]
+;url = https://www.example.com/myapp/health
+;app = myapp            ; the PM2 process it tests (default: the test's name); while you `pm2 stop` it, the test is
+;                       ; skipped and the report says so (a crashed app still fails)
+;[test:checks]
+;command = /srv/app/deploy/post-release-checks.sh
