@@ -289,3 +289,26 @@ class PinnedDebsTest(unittest.TestCase):
             units.find_old_deb, units.pkg_arch = orig_find, orig_arch
         self.assertEqual(got, ["b"])
         self.assertEqual(cp["old_debs"], [have, os.path.join(d, "b_1_all.deb.new")])
+
+
+class SameKernelBootCheck(Base):
+    """A plain reboot on the current kernel (earlier updates asked for it) whose tests fail afterwards: there is no
+    older kernel to go back to, so the boot check marks it stuck for a person instead of rebooting again."""
+
+    def test_failed_plain_reboot_is_stuck_not_rebooted(self):
+        from unittest import mock
+        from hale import release_run
+        cp = {"kind": "kernel", "changes": [], "reboot_only": True, "same_kernel": True,
+              "running_kernel": "7.0.0-48-generic", "expected_kernel": "7.0.0-48-generic"}
+        self.r.state.set("awaiting_reboot", {"unit": "kernel", "checkpoint": cp, "baseline": {},
+                                             "expected_kernel": "7.0.0-48-generic", "boots": 0})
+        self.tests_pass = False
+        with mock.patch("os.geteuid", return_value=0), mock.patch.object(release_run, "on_boot", return_value=None), \
+                mock.patch("os.uname", return_value=mock.Mock(release="7.0.0-48-generic")), \
+                mock.patch.object(units.KernelUnit, "boot_old_kernel") as old, \
+                mock.patch.object(self.r.log, "run") as run:
+            self.assertEqual(self.r.boot_check(settle=0), 3)
+        old.assert_not_called()
+        run.assert_not_called()                           # no reboot
+        self.assertIn(("stuck", "kernel"), self.events())
+        self.assertIsNone(self.r.state.get("awaiting_reboot"))

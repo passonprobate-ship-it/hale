@@ -304,7 +304,7 @@ A runtime major (step 7) also checks every app that uses it.
 | Unit type | Way back |
 |---|---|
 | apt | Record exact versions first. Roll back with `apt-get install pkg=oldver` from the apt cache (Hale keeps the .debs for 30 days in `/var/cache/hale/debs`). Vendor repository changes keep the old sources file. |
-| Kernel | The old kernel stays installed. If the new one fails its tests after reboot, Hale makes the old kernel the default and reboots. |
+| Kernel | The old kernel stays installed. If the new one fails its tests after reboot, Hale makes the old kernel the default and reboots. A plain reboot that earlier updates asked for (`/var/run/reboot-required`, kernel already current; 0.13.1) has no older kernel to go back to: if the tests fail after it, the unit is stuck for a person, never rebooted again. |
 | Runtime side by side | The old version stays installed. Switch back (FPM pool / alternatives / PATH symlink / PM2 interpreter) |
 | Container | Keep the previous image by digest, then `docker compose up -d` with the old tag |
 | Data store major | Dump first (and keep the old cluster with pg_upgrade `--link` off); restore if the tests fail |
@@ -438,6 +438,11 @@ members = web1.example-tailnet.ts.net, web2.example-tailnet.ts.net
   `last_seen`: time the watcher itself was switched off is not the member's silence (0.11.2: a home server, off for two
   days, mailed "<vps> has gone quiet" on its first check after boot, with Tailscale not up yet). Hale stopped
   and stuck mail are judged only from a note fetched in this check, never from the last one kept.
+- **Not always on (0.13.1).** `[kin] always_on = no` on a machine that is switched off at times (a home server, a
+  laptop). Its note says so, and its kin never mails "has gone quiet" about it (the /kin card says "Switched off (not
+  always on)"); the watchers need no setting of their own. Every note also carries `up_since` (its boot time), and
+  "Hale has stopped" is timed from the later of `alive` and the boot, so the first note after days off isn't read as
+  Hale having stopped.
 - **Learning.** Per member: answers/failures, latency, clock offset, the last 72 checks (`hale kin`); `kin-refused`,
   `kin-alert`, `kin-clear` in the ledger; the server logs every refused request (journal). First numbers: 120-200 ms
   each way between a home Pi and a US VPS, clock offset 0 s.
@@ -604,9 +609,9 @@ every 15 minutes from heal, and say when something that must always be true isn'
 | Check | Must be true | Looks at |
 |---|---|---|
 | vendor-sources | every package installed from a vendor repo still has an enabled source offering *some* version (NodeSource keeps only its latest build, so "the installed version is in the repo" would be a false alarm) | packages remembered from inventories (an inventory taken after the source went away calls them `local`), live `apt-cache policy` |
-| timers | each enabled Hale timer fired within twice its interval (+15 min); no Hale job is left `failed` (heal leaves `hale*` units alone, so nothing else would notice) | `systemctl show`; skipped while the machine has been up for less than the limit |
+| timers | each enabled Hale timer fired within twice its interval (+15 min); no Hale job is left `failed` (heal leaves `hale*` units alone, so nothing else would notice) | `systemctl show`; only time the machine was on counts: late = over the limit since the later of the last firing and the boot (0.13.1: a home server off for 3 days was mailed "hale-update.timer has not fired for 3 days" 40 minutes after boot) |
 | requested-run | when `hale-run-now.service` or `hale-run-reboot.service` started (dashboard, panel, kin ask), a run began after it | the unit's start time, `run-start` in the ledger; judged 40 minutes on (it may wait 30 for the lock) |
-| self-update | `[update]` on means its timer is on, and a check succeeded in the last 3 days | `update.json` |
+| self-update | `[update]` on means its timer is on, and a check succeeded in the last 3 days **of up time**: it fails when a check failed since this boot with none good for 3 days, or the machine has been up 3 days without a good one (switched off is not failing) | `update.json`, `/proc/uptime` |
 | plan-policy | an `auto` step doesn't stay in the plan longer than the schedule allows (9 days weekly, 2 with `day = any`; only while `hale-run.timer` is on: with manual runs nothing was promised); with `release_upgrade = auto`, the plan doesn't put the release off for over 30 days | `status.json` units + `later`, first-seen times |
 | services-after-run | for 2 days after a run, every steady service that ran when it started still runs (`[heal] ignore_services` respected) | `run-services.json` (written by the engine at its baseline) |
 | venvs | every app venv's python exists and matches its `lib/pythonX.Y` (old copies named `-py312` / `-hale-py312` are skipped) | PM2 app folders, `[app:*]`, `[release] venv_dirs` |

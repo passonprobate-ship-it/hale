@@ -352,6 +352,9 @@ class AptUnit(object):
             raise UnitError("rollback incomplete: " + "; ".join(wrong))
 
 
+REBOOT_REQUIRED = "/var/run/reboot-required"
+
+
 class KernelUnit(AptUnit):
     """Kernel packages via apt, then a reboot. The old kernel stays installed.
 
@@ -369,17 +372,23 @@ class KernelUnit(AptUnit):
         except UnitError as e:
             # nothing to install, but a newer kernel is already installed and not running: reboot into it
             # (2026-11-18: 6.8.0-149 installed by unattended-upgrades, box up 44 days on -146)
-            if "nothing to upgrade" not in str(e) or not target or target == running:
+            # or the kernel is current but earlier updates (dbus, libc...) asked for a reboot: reboot into the same one
+            # (2026-12-13: a VPS skipped "reboot to finish earlier updates" for 4 days: "nothing to upgrade")
+            newer = bool(target and target != running)
+            if "nothing to upgrade" not in str(e) or not (newer or os.path.exists(REBOOT_REQUIRED)):
                 raise
+            if not newer:
+                target = running
             self._reboot_only = True
             self.changes = []
             from .ledger import Ledger
-            for ev in reversed(Ledger(STATE_DIR).entries()):
+            for ev in reversed(Ledger(STATE_DIR).entries()) if newer else []:
                 if ev.get("unit") == "kernel" and ev.get("event") == "rolled-back" and \
                         (ev.get("checkpoint") or {}).get("expected_kernel") == target:
                     raise NoRollback("kernel %s already failed its boot test here on %s, so Hale will not boot it again; "
                                      "a newer kernel, or a person, is needed" % (target, ev.get("time", "?")[:10]))
-            cp = {"kind": self.kind, "changes": [], "old_debs": [], "new_packages": [], "reboot_only": True}
+            cp = {"kind": self.kind, "changes": [], "old_debs": [], "new_packages": [], "reboot_only": True,
+                  "same_kernel": not newer}
             cp["running_kernel"] = running
             cp["new_kernel_packages"] = []
             cp["expected_kernel"] = target

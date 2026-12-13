@@ -145,6 +145,15 @@ class Timers(Base):
         times = {"hale-update.timer": {"LastTriggerUSec": None}, "hale-heal.timer": {"LastTriggerUSec": NOW - 300}}
         self.assertEqual(self.bad(self.c(uptime=3600).timers(props=self.PROPS, times=times)), [])
 
+    def test_machine_switched_off_for_days_is_not_late(self):
+        # Seen live: a home server off for 3 days; 40 minutes after boot "hale-update.timer has not fired for 3 days"
+        # (its catch-up waits a random delay up to 3 h). Only time the machine was on counts.
+        times = {"hale-heal.timer": {"LastTriggerUSec": NOW - 300}, "hale-update.timer": {"LastTriggerUSec": NOW - 3 * DAY}}
+        self.assertEqual(self.bad(self.c(uptime=40 * 60).timers(props=self.PROPS, times=times)), [])
+        # up for 2.5 days and still nothing: that is late
+        b = self.bad(self.c(uptime=2.5 * DAY).timers(props=self.PROPS, times=times))
+        self.assertEqual([x["key"] for x in b], ["invariant:timers:hale-update.timer"])
+
     def test_failed_hale_job_caught(self):
         props = dict(self.PROPS, **{"hale-update.service": {"ActiveState": "failed", "Result": "exit-code"}})
         times = {"hale-heal.timer": {"LastTriggerUSec": NOW - 60}, "hale-update.timer": {"LastTriggerUSec": NOW - 60}}
@@ -193,6 +202,21 @@ class SelfUpdate(Base):
         self.write("update.json", {"last_ok": iso(NOW - DAY), "last_result": "current"})
         self.assertEqual(self.bad(self.c().self_update(timer_enabled=True)), [])
         self.assertEqual(len(self.bad(self.c().self_update(timer_enabled=False))), 1)
+
+    def test_switched_off_is_not_failing(self):
+        self.write("update.json", {"last_ok": iso(NOW - 3 * DAY - 3600), "last_result": "current"})
+        self.assertEqual(self.bad(self.c(uptime=3600).self_update(timer_enabled=True)), [])
+        # up for days with no good check: caught
+        self.assertEqual(len(self.bad(self.c(uptime=4 * DAY).self_update(timer_enabled=True))), 1)
+
+    def test_check_failed_since_boot_after_days_without_one_caught(self):
+        self.write("update.json", {"last_ok": iso(NOW - 5 * DAY), "last_error": "answered 404",
+                                   "last_error_time": iso(NOW - 600)})
+        self.assertEqual(len(self.bad(self.c(uptime=3600).self_update(timer_enabled=True))), 1)
+        # the failure was before this boot (machine off since): not counted
+        self.write("update.json", {"last_ok": iso(NOW - 5 * DAY), "last_error": "answered 404",
+                                   "last_error_time": iso(NOW - 4 * DAY)})
+        self.assertEqual(self.bad(self.c(uptime=3600).self_update(timer_enabled=True)), [])
 
     def test_off_by_choice(self):
         self.cfg.vals[("update", "enabled")] = "no"

@@ -81,6 +81,20 @@ def accept_word(action):
     return "pause" if action in PAUSE_ASKS or action == "resume" else action
 
 
+def always_on(cfg):
+    """[kin] always_on = no: this machine is switched off at times (a home server, a laptop). Its kin then never
+    mails about it going quiet; it says so in its note, so the watchers need no setting of their own."""
+    return str(cfg.get("kin", "always_on", "yes") or "yes").strip().lower() not in ("no", "false", "0", "off")
+
+
+def _up_since(now):
+    try:
+        up = float((util.read_file("/proc/uptime", "0") or "0").split()[0])
+    except ValueError:
+        return None
+    return util.iso(now - util.datetime.timedelta(seconds=int(up))) if up > 0 else None
+
+
 def _paused_until(cfg):
     """When this machine's pause on scheduled runs ends (for the kin overview), or None."""
     try:
@@ -221,6 +235,8 @@ class Kin(object):
             "bad": bad_from_ledger(entries, now=now),
             "sent": sent,
             "accepts": accepted(self.cfg),
+            "always_on": always_on(self.cfg),
+            "up_since": _up_since(now),
             "paused": _paused_until(self.cfg),
             "panel": self.cfg.getint("panel", "port", 8766) if self.cfg.getbool("panel", "enabled", False) else None,
             "units": [{"id": u.get("id"), "action": u.get("action")} for u in (st.get("units") or [])[:20]],
@@ -526,6 +542,9 @@ class Kin(object):
             # blamed the member for time this machine was switched off: a watcher off for two days, its first check
             # after boot (Tailscale not up yet) failed, and it mailed "<member> has gone quiet" at once.
             trying = _ts(rec.get("failing_since")) or nts
+            part_time = (rec.get("note") or {}).get("always_on") is False   # it said so in its last note
+            if part_time and m not in seen_notes:
+                continue   # switched off at times by design: quiet is not news, and nothing it said is fresh
             if nts - max(last, trying) > self.quiet:
                 problems["kin:%s:quiet" % m] = (who, rec, "has gone quiet",
                     "%s has not answered its kin for %s (last heard from %s UTC; last error: %s).\n\n"
@@ -540,6 +559,11 @@ class Kin(object):
                 continue   # no answer this time: an old note says nothing about now (it only ages while we fail)
             b = seen_notes[m]
             alive = _ts(b.get("alive"))
+            # time it was switched off is not Hale stopping: count from its boot (the first note after a boot can
+            # still carry the old "alive" until heal runs)
+            up = _ts(b.get("up_since"))
+            if alive and up and up <= nts:
+                alive = max(alive, up)
             if alive and nts - alive > self.quiet:
                 problems["kin:%s:hale-stopped" % m] = (who, rec, "Hale has stopped running there",
                     "%s answers, but its Hale has not run (no heal, no upgrade run) for %s, since %s UTC.\n\n"

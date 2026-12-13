@@ -63,6 +63,7 @@ timeout = 10
 ; port = 8765
 ; listen = tailscale                  ; serve the note on the Tailscale IPv4 address only
 ; quiet_hours = 36                    ; no answer this long = email that member's admin
+; always_on = yes                     ; no = this machine is switched off at times: its kin never mails that it went quiet
 ; stuck_hours = 24
 
 [shield]

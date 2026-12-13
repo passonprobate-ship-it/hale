@@ -154,6 +154,7 @@ def kin_view(cfg):
             "error": c(rec.get("error"), 160) if rec.get("error") else None, "fails_in_a_row": int(rec.get("fails_in_a_row") or 0),
             "ms": rec.get("ms") if isinstance(rec.get("ms"), int) else None,
             "version": c(b.get("version"), 20), "mode": c(b.get("mode"), 12), "alive": c(b.get("alive"), 25),
+            "always_on": b.get("always_on") is not False,
             "last_run": {"time": c(lr.get("time"), 25), "result": c(lr.get("result"), 20)} if lr else None,
             "overall": c(summ.get("overall"), 20),
             "open": [{"title": c(o.get("title"), 140), "since": c(o.get("since"), 25)}
@@ -1319,6 +1320,8 @@ def _nav(on, has_kin):
 
 def member_tone(m, now, quiet_s):
     seen = _ts(m.get("last_seen"))
+    if m.get("always_on") is False and (not seen or m.get("fails_in_a_row")):
+        return "wait", "Switched off (not always on)."
     if not seen or now - seen > quiet_s:
         return "need", "Gone quiet."
     if m.get("open"):

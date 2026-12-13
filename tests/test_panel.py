@@ -451,6 +451,8 @@ class KinPage(unittest.TestCase):
         self.assertEqual(panel.member_tone(ms[1], self.NOW, 36 * 3600)[1], "Gone quiet.")
         ok = dict(ms[0], open=[])
         self.assertEqual(panel.member_tone(ok, self.NOW, 36 * 3600)[0], "well")
+        off = dict(ms[1], always_on=False)   # switched off at times by design: not a red card
+        self.assertEqual(panel.member_tone(off, self.NOW, 36 * 3600), ("wait", "Switched off (not always on)."))
 
     def test_page_escapes_notes_and_only_offers_accepted_buttons(self):
         page = panel.render_kin(KIN_SNAP, "csrf1", now=self.NOW)

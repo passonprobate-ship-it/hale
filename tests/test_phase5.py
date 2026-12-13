@@ -122,6 +122,38 @@ class TestCheck(unittest.TestCase):
         self.assertEqual(found[0]["action"], "left to alpha")
         self.assertEqual(self.sent, [])
 
+    def test_member_not_always_on_never_mailed_as_quiet(self):
+        # A home server switched off for days is not news: it says always_on = false in its note.
+        cfg = Cfg(self.d, "alpha")
+        k = kin.Kin(cfg)
+        k.check(fetch=lambda m: note(m, always_on=False) if m == "bravo" else note(m), now=NOW)
+
+        def down(m, at):
+            if m == "bravo":
+                raise OSError("timed out")
+            return note(m, now=at)
+        k.check(fetch=lambda m: down(m, NOW + datetime.timedelta(minutes=30)), now=NOW + datetime.timedelta(minutes=30))
+        later = NOW + datetime.timedelta(hours=72)
+        found = k.check(fetch=lambda m: down(m, later), now=later)
+        self.assertEqual([f for f in found if "bravo" in f["key"]], [])
+        # back after 3 days, its first note still carries the old "alive", but it booted an hour ago: not "stopped"
+        back = later + datetime.timedelta(hours=1)
+        found = k.check(fetch=lambda m: note(m, now=back, always_on=False, alive=util.iso(NOW),
+                                             up_since=util.iso(back - datetime.timedelta(hours=1))) if m == "bravo"
+                        else note(m, now=back), now=back)
+        self.assertEqual(found, [])
+        self.assertEqual(self.sent, [])
+
+    def test_always_on_member_still_mailed(self):
+        cfg = Cfg(self.d, "alpha")
+        k = kin.Kin(cfg)
+        k.check(fetch=lambda m: note(m, always_on=True), now=NOW)
+        down = lambda m, at: (_ for _ in ()).throw(OSError("down")) if m == "bravo" else note(m, now=at)  # noqa: E731
+        k.check(fetch=lambda m: down(m, NOW + datetime.timedelta(minutes=30)), now=NOW + datetime.timedelta(minutes=30))
+        later = NOW + datetime.timedelta(hours=37)
+        found = k.check(fetch=lambda m: down(m, later), now=later)
+        self.assertEqual([f["key"] for f in found], ["kin:bravo:quiet"])
+
     def test_watcher_switched_off_does_not_blame_the_member(self):
         # Seen live: a watcher off for two days; its first check after boot timed out (Tailscale still coming up),
         # and "<member> has gone quiet" went out at once. Only time spent trying counts.

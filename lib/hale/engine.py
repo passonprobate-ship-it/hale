@@ -545,6 +545,13 @@ class Run(object):
                 self.event("kept", unit=uid, checkpoint=cp, running_kernel=running)
                 return 0
             self.event("failed", unit=uid, reason="after reboot: " + "; ".join(fails))
+            if cp.get("same_kernel"):
+                # a plain reboot on the same kernel: there is no older kernel to go back to, and rebooting again
+                # would only repeat it. A person looks.
+                self.state.set("awaiting_reboot", None)
+                self.event("stuck", unit=uid, running_kernel=running,
+                           reason="after a plain reboot (same kernel %s) the tests fail: %s" % (running, "; ".join(fails)))
+                return 3
             try:
                 how = units.from_checkpoint(cp, self.log).boot_old_kernel(cp)
             except units.UnitError as e:

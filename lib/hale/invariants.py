@@ -204,18 +204,20 @@ class Checker(object):
                 continue
             limit = 2 * gap + 15 * 60
             last = (times.get(t) or {}).get("LastTriggerUSec")
-            since_boot = self.uptime
-            # too soon after a boot to tell (timers without Persistent= don't catch up)
-            if since_boot < limit and (last is None or self.now - last < since_boot + limit):
+            # Only time the machine was ON counts. A machine switched off for days (a home server, a laptop) has
+            # timers that "last fired 3 days ago" through no fault; Persistent= timers catch up after boot, but only
+            # after their random delay (up to 3 h for hale-update). So: late = longer than `limit` since the later
+            # of the last firing and the boot.
+            up_since = self.now - self.uptime
+            if self.now - max(last or 0, up_since) <= limit:
                 continue
-            if last is None or self.now - last > limit:
-                out.append(self._r("timers", t, False, "%s has not fired for %s" % (
-                    t, _ago(self.now - last) if last else "as long as anyone can tell"),
-                    "%s should fire about every %s, but last fired %s.\n\nRisk: the job it starts (%s) isn't "
-                    "happening, and nothing else says so.\n\nWhat to do:\n  systemctl list-timers 'hale*'\n"
-                    "  sudo systemctl restart %s\n  journalctl -u %s -n 30" % (
-                        t, _ago(gap), ("%s ago" % _ago(self.now - last)) if last else "never (or not since the clock was set)",
-                        svc, t, svc)))
+            out.append(self._r("timers", t, False, "%s has not fired for %s" % (
+                t, _ago(self.now - last) if last else "as long as anyone can tell"),
+                "%s should fire about every %s, but last fired %s.\n\nRisk: the job it starts (%s) isn't "
+                "happening, and nothing else says so.\n\nWhat to do:\n  systemctl list-timers 'hale*'\n"
+                "  sudo systemctl restart %s\n  journalctl -u %s -n 30" % (
+                    t, _ago(gap), ("%s ago" % _ago(self.now - last)) if last else "never (or not since the clock was set)",
+                    svc, t, svc)))
         for svc in WATCHED_SERVICES:
             p = props.get(svc) or {}
             if p.get("ActiveState") == "failed":
@@ -276,7 +278,14 @@ class Checker(object):
             return [self._r("self-update", "all", True, "not checked yet")]
         if last_ok and self.now - last_ok < days * 86400:
             return [self._r("self-update", "all", True, "checked %s ago" % _ago(self.now - last_ok))]
-        if (first_err and self.now - first_err >= days * 86400) or (last_ok and self.now - last_ok >= days * 86400):
+        # Only time the machine was ON counts: switched off for days is not "failing to check". It fails when a check
+        # has failed since this boot (and none worked for days), or the machine has been up for days without a good one.
+        up_since = self.now - self.uptime
+        err_t = _ts(st.get("last_error_time"))
+        since = last_ok or first_err
+        failed_this_boot = bool(err_t and err_t >= up_since and since and self.now - since >= days * 86400)
+        up_without_ok = bool(since and self.now - max(since, up_since) >= days * 86400)
+        if failed_this_boot or up_without_ok:
             return [self._r("self-update", "failing", False, "Hale has not managed to check for its own updates for %s" % (
                 _ago(self.now - (last_ok or first_err))),
                 "The daily self-update check keeps failing:\n  %s\n\nRisk: Hale stays at %s and misses its own fixes.\n\n"

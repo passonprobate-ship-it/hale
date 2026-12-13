@@ -35,7 +35,8 @@ class TestKernelRebootOnly(unittest.TestCase):
         self.d = tempfile.mkdtemp()
         self.p = [mock.patch.object(units, "STATE_DIR", self.d),
                   mock.patch.object(units.AptUnit, "checkpoint", side_effect=units.UnitError("nothing to upgrade (already done?)")),
-                  mock.patch("os.uname", return_value=mock.Mock(release="6.8.0-146-generic"))]
+                  mock.patch("os.uname", return_value=mock.Mock(release="6.8.0-146-generic")),
+                  mock.patch.object(units, "REBOOT_REQUIRED", os.path.join(self.d, "reboot-required"))]
         for p in self.p:
             p.start()
 
@@ -57,6 +58,14 @@ class TestKernelRebootOnly(unittest.TestCase):
         u = units.KernelUnit({"id": "kernel", "targets": [], "newest_installed": "6.8.0-149-generic"}, Log())
         with self.assertRaises(units.NoRollback):
             u.checkpoint()
+
+    def test_reboot_required_on_the_current_kernel_means_a_plain_reboot(self):
+        # Seen live: dbus asked for a reboot, the kernel was already the newest; the unit said "nothing to upgrade"
+        # and the daily run skipped "reboot to finish earlier updates" for 4 days.
+        open(units.REBOOT_REQUIRED, "w").close()
+        u = units.KernelUnit({"id": "kernel", "targets": [], "newest_installed": "6.8.0-146-generic"}, Log())
+        cp = u.checkpoint()
+        self.assertEqual((cp["expected_kernel"], cp["reboot_only"], cp["same_kernel"]), ("6.8.0-146-generic", True, True))
 
     def test_nothing_to_do_is_still_skipped(self):
         u = units.KernelUnit({"id": "kernel", "targets": [], "newest_installed": "6.8.0-146-generic"}, Log())
