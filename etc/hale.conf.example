@@ -73,6 +73,9 @@ enabled = yes
 online = yes             ; no = use only the saved lists (no lookups)
 harden = auto            ; auto = apply the safe fixes (with [policy] mode = auto); report = only say
 epss_alert = 0.1         ; mail a flaw when its chance of attacks within 30 days is at least this (0.1 = 10%)
+fix_apps = auto          ; auto = fix an urgent flaw in a running PM2 app's npm packages (copy, update, test, keep or put back;
+                         ; restarts that app); report = only mail. Default auto, or report when [apps] restart = no
+fix_apps_except =        ; PM2 process names Hale must never change or restart this way, e.g. billing, api
 dirs =                   ; extra app folders to scan (comma-separated globs), e.g. /var/www/*
 secret_dirs = /var/www,/srv,/opt,/home,/root   ; where to look for .env files and private keys open to everyone
 pro_token_file = /etc/hale/pro.token           ; Ubuntu Pro token (ubuntu.com/pro, free for 5 machines), root 0600

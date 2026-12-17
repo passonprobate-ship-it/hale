@@ -672,6 +672,9 @@ def from_checkpoint(cp, log):
             "old_line": cp.get("old"), "new_line": cp.get("new") or cp.get("new_line")}
     kinds = {"apt": AptUnit, "kernel": KernelUnit, "snap": SnapUnit, "npm": NpmUnit,
              "node-major": um.NodeMajorUnit, "php-major": um.PhpUnit, "container": um.ContainerUnit}
+    if cp["kind"] == "app-fix":
+        from .appfix import AppFixUnit
+        return AppFixUnit(fake, log)
     obj = kinds[cp["kind"]](fake, log)
     obj._cp = cp
     return obj

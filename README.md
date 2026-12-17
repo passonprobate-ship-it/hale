@@ -17,7 +17,8 @@ One copy runs on each server, with no central controller and nothing to sign up 
   stopped, a Run that never started, a service gone after a run, a venv on a missing Python, ...) every 15 minutes.
 - **Emails only when a person is needed.** You get plain-language mail that says what's wrong, what the
   risk is, and the exact commands to run, plus one short weekly all-clear.
-- **Shield.** Known flaws in app packages (OSV.dev, CISA KEV, EPSS), safe hardening it can undo, and a
+- **Shield.** Known flaws in app packages (OSV.dev, CISA KEV, EPSS), with urgent ones in a running npm app
+  fixed, tested, and kept or put back; safe hardening it can undo; and a
   break-in watch (new root accounts, SSH keys, sudo rules, setuid files, programs running from /tmp).
 - **Ubuntu release upgrades** (e.g. 24.04 -> 26.04): in place, or on a Raspberry Pi with a bootable
   backup copy on the SD card. It moves PostgreSQL clusters, rebuilds Python venvs, and puts vendor
@@ -77,7 +78,7 @@ sudo hale invariants      # the checks for silently wrong states, now
 hale ledger              # what Hale did
 sudo hale heal           # fix what commonly breaks; email what it can't (a 15-minute timer runs this)
 sudo hale heartbeat      # send the weekly all-clear now;   sudo hale mail-test   checks email
-sudo hale shield         # known flaws, safe hardening, break-in watch: check | scan | harden | undo | status
+sudo hale shield         # known flaws, safe hardening, break-in watch: check | scan | fix | harden | undo | status
 sudo hale release        # Ubuntu release upgrade: status | backup | start | unblock
 sudo hale kin            # kin members, latency, clock offset, alerts;  check | note | keygen
 sudo hale answer         # the panel's answers from here: hold | pause | snooze | accept | unblock (+ undo)

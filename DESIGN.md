@@ -552,13 +552,44 @@ is in flight or on the backup copy. Problems go through the normal alerts + mail
 |------|------|-----------|--------|
 | Ubuntu security updates | `hale-security.timer` every 4 h (was daily) | yes, as before | as before |
 | Ubuntu Pro (`pro.py`) | attach with `/etc/hale/pro.token` (via `--attach-config`, never argv), turn on esm-infra, esm-apps, livepatch where offered | yes | attach failed |
-| Known flaws (`vulns.py`) | app packages (npm lockfiles or node_modules, Python venvs, global npm) vs OSV.dev; CISA KEV; EPSS | report | KEV, EPSS ≥ `epss_alert` (0.1), malware (MAL-*); one alert per package version |
+| Known flaws (`vulns.py`) | app packages (npm lockfiles or node_modules, Python venvs, global npm) vs OSV.dev; CISA KEV; EPSS | urgent ones in a running npm app (`appfix.py`, below); the rest: report | what Hale could not fix: KEV, EPSS ≥ `epss_alert` (0.1), malware (MAL-*); one alert per package version |
 | Hardening (`harden.py`) | ssh keys-only drop-in (only if 90 days of logins all used keys), secret files o-rwx (only if no other user's process works there, no PHP-FPM, server tests pass), nginx `server_tokens off`, safe sysctls | yes, each checked + recorded; `hale shield undo` | what was not safe to fix |
 | Exposure (`harden.py`) | public listeners vs ufw/nft; data and admin ports; Docker-published ports (skip ufw) | never | data/admin port reachable; no firewall |
 | Break-in watch (`watch.py`) | picture of uid 0, login accounts, SSH keys, sudo, cron, setuid outside dpkg, `dpkg --verify` of bin/sbin (daily), programs running from /tmp, /var/tmp, /dev/shm | — | serious: stays open until `hale shield accept`; changes (new key, sudo rule, account, downloading cron job): once |
 
 What is NOT done automatically, on purpose: turning a firewall on, moving a database off a public address,
-updating app dependencies (a later step: patch-level updates with the app's tests and a way back), closing ports.
+updating app dependencies that have no urgent flaw, major version jumps in an app, Python packages, closing ports.
+
+### App fixes (0.14.0)
+
+**What counts.** A lockfile is a shopping list, not what is there. A dev or optional package that a lockfile lists but
+that is not on disk is not counted (found 2026-12-17: an "exploited now" mail about vite, a test tool that was never
+installed). A run-time package that is listed but not on disk still counts: it may be built into the app's bundle.
+
+**Who fixes it.** After each scan, every folder with an urgent flaw is one of:
+
+- **fix**: a PM2 app that is online, with a plain `package-lock.json` (v2/v3), and a fixed version on the same major line
+  (for 0.x: the same minor). Steps: npm works out the new lockfile in a temp folder (the flagged version must be gone,
+  nothing that comes in may be malware or urgent itself); copy `package.json`, lockfile, `node_modules` and the build
+  output to `/var/lib/hale/appfix/` (root only, last 3 kept); install with scripts off, then the changed packages' and the
+  app's own install scripts, then `npm run build`; restart only that app's processes by PM2 id; test; keep or put back.
+- **stopped**: every process of the app is stopped. Nothing can reach it, and a stopped app is a choice. Not mailed, named
+  in the status and the all-clear; fixed at the next check after it starts. Known malware is still mailed.
+- **human**: anything else. The mail says, per folder, *why Hale did not fix it itself*.
+
+**Tests.** The usual ones (section 8), and for the app: it stays online 20 s without a restart, and each port that answered
+HTTP without a server error before still does. The app's own test suite is never run: it may write to its real database.
+A failed fix is put back, mailed, and not tried again for 7 days unless a newer fix appears.
+
+**Unreleased work is never put live.** If source files, `.env` or the build are newer than what the app is running, a
+rebuild or restart would release someone's half-finished change. Hale leaves that app to a person.
+
+**Not the window.** An urgent fix does not wait for `[window]`: it restarts one app for seconds, and the flaw is being used
+now. `fix_apps = report` or `fix_apps_except` keeps Hale off. `[apps] restart = no` means report unless `fix_apps` is set.
+
+**Safety.** Everything in the app's folder runs as the app's user; root only opens its own tar file. Died half way: the unit
+is in `state.json` like any other, and heal rolls it back. `hale rollback app:<name>` works while the packages are still as
+Hale left them.
 
 What leaves the machine: package names + versions (OSV.dev, EPSS); the KEV list is a plain download.
 `[shield] online = no` uses only the saved lists.

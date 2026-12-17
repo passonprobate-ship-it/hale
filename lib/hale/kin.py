@@ -653,6 +653,8 @@ def bad_from_ledger(entries, now=None, days=BAD_DAYS):
     now = now or util.now_utc()
     out = {}
     for e in entries:
+        if str(e.get("unit") or "").startswith("app:"):
+            continue  # a fix in one machine's own app says nothing about the others, and is not their business
         if e.get("event") != "rolled-back" or now.timestamp() - (_ts(e.get("time")) or 0) >= days * 86400:
             continue
         cp = e.get("checkpoint") or {}

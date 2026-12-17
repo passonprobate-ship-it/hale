@@ -271,6 +271,61 @@ def _npm_tree(nm):
     return out
 
 
+def lock_entries(doc):
+    """[(name, version, entry)] of a v2/v3 lockfile document; links and git packages left out."""
+    out = []
+    for k, v in (doc.get("packages") or {}).items():
+        if "node_modules/" not in k or not isinstance(v, dict) or v.get("link") or not re.match(r"^\d", str(v.get("version") or "")):
+            continue
+        out.append((v.get("name") or k.rsplit("node_modules/", 1)[-1], v["version"], v))
+    return out
+
+
+def npm_installed(folder):
+    """{(name, version)} on disk: the node_modules walk, plus every lockfile place deeper than the walk looks."""
+    out = _npm_tree(os.path.join(folder, "node_modules"))
+    doc = util.load_json(os.path.join(folder, "package-lock.json"), None)
+    for k in ((doc.get("packages") or {}) if isinstance(doc, dict) else {}):
+        if k.count("node_modules/") > 1:
+            got = util.load_json(os.path.join(folder, k, "package.json"), None)
+            if isinstance(got, dict) and got.get("name") and got.get("version"):
+                out.add((got["name"], got["version"]))
+    return out
+
+
+def _optional_only(lock_path):
+    """{(name, version)} the lockfile marks as dev or optional everywhere it appears (test and build tools, other systems' binaries)."""
+    doc = util.load_json(lock_path, None)
+    soft, hard = set(), set()
+    if not isinstance(doc, dict):
+        return soft
+    if isinstance(doc.get("packages"), dict):
+        for n, v, e in lock_entries(doc):
+            (soft if e.get("dev") or e.get("optional") or e.get("devOptional") or e.get("peer") else hard).add((n, v))
+        return soft - hard
+
+    def walk(deps):
+        for n, e in (deps or {}).items():
+            if isinstance(e, dict) and e.get("version"):
+                (soft if e.get("dev") or e.get("optional") else hard).add((n, e["version"]))
+                walk(e.get("dependencies"))
+    walk(doc.get("dependencies"))
+    return soft - hard
+
+
+def npm_packages(folder, lock):
+    """What an app with a lockfile really has: ({on disk, or needed at run time}, {listed only}).
+
+    A lockfile is a shopping list. A dev or optional package that is not on disk cannot be attacked here (2026-12-17:
+    a mail about vite, a test tool that was never installed). A run-time package that is listed but not on disk still
+    counts: it may be built into the app's bundle.
+    """
+    listed = _npm_lock(lock)
+    here = npm_installed(folder) if os.path.isdir(os.path.join(folder, "node_modules")) else set()
+    absent = (listed - here) & _optional_only(lock)
+    return (listed & here) | here | (listed - here - absent), absent
+
+
 def _venv_packages(venv):
     out = set()
     for meta in glob.glob(os.path.join(venv, "lib", "python3*", "site-packages", "*.dist-info", "METADATA")):
@@ -324,8 +379,11 @@ def app_roots(cfg):
 GLOBAL_NPM = ("/usr/lib/node_modules", "/usr/local/lib/node_modules")
 
 
-def collect(cfg):
-    """{(eco, name, version): [folders]} for every app folder and the global npm folders."""
+def collect(cfg, absent=None):
+    """{(eco, name, version): [folders]} for every app folder and the global npm folders.
+
+    absent: a set that gets (folder, name, version) for packages a lockfile lists but that are not installed.
+    """
     found = {}
 
     def add(eco, items, where):
@@ -339,7 +397,10 @@ def collect(cfg):
             lock = next((os.path.join(d, n) for n in ("npm-shrinkwrap.json", "package-lock.json")
                          if os.path.isfile(os.path.join(d, n))), None)
             if lock:
-                add("npm", _npm_lock(lock), d)
+                have, gone = npm_packages(d, lock)
+                add("npm", have, d)
+                if absent is not None:
+                    absent.update((d, n, v) for n, v in gone)
             elif os.path.isdir(os.path.join(d, "node_modules")):
                 add("npm", _npm_tree(os.path.join(d, "node_modules")), d)
             if os.path.isfile(os.path.join(d, "pyvenv.cfg")):
@@ -371,14 +432,12 @@ def collect(cfg):
 SEV_ORDER = {"CRITICAL": 0, "HIGH": 1, "MODERATE": 2, "LOW": 3, "": 4}
 
 
-def assess(cfg, feeds, log=None):
-    """Scan and judge. Returns a summary dict (saved by shield): counts, urgent items, all items."""
-    pkgs = collect(cfg)
+def judge(pkgs, feeds, limit):
+    """{(eco, name, version): [folders]} -> every known flaw in them, worst first, each marked urgent or not."""
     hits = feeds.osv(sorted(pkgs))
     kev = feeds.kev()
     cves = sorted({a for vs in hits.values() for v in vs for a in [v["id"]] + v.get("aliases", []) if a.startswith("CVE-")})
     epss = feeds.epss(cves)
-    limit = float(cfg.get("shield", "epss_alert", "0.1") or 0.1)
     items = []
     for (eco, name, ver), vs in sorted(hits.items()):
         for v in vs:
@@ -402,8 +461,17 @@ def assess(cfg, feeds, log=None):
                           "kev": bool(in_kev), "epss": round(score, 4), "malware": bool(v.get("malware")),
                           "urgent": urgent, "why": why, "where": pkgs[(eco, name, ver)]})
     items.sort(key=lambda i: (not i["urgent"], SEV_ORDER.get(i["severity"], 4), i["name"]))
+    return items
+
+
+def assess(cfg, feeds, log=None):
+    """Scan and judge. Returns a summary dict (saved by shield): counts, urgent items, all items."""
+    absent = set()
+    pkgs = collect(cfg, absent)
+    items = judge(pkgs, feeds, float(cfg.get("shield", "epss_alert", "0.1") or 0.1))
+    kev = feeds.kev()
     return {"checked": util.iso(util.now_utc()), "packages": len(pkgs), "folders": len({w for ws in pkgs.values() for w in ws}),
-            "flaws": len(items), "urgent": sum(1 for i in items if i["urgent"]),
+            "flaws": len(items), "not_installed": len(absent), "urgent": sum(1 for i in items if i["urgent"]),
             "by_severity": {s or "unrated": sum(1 for i in items if i["severity"] == s) for s in SEV_ORDER},
             "kev_fetched": kev.get("fetched"), "kev_size": len(kev["items"]), "osv_fetched": feeds.osv_fetched(),
             "errors": feeds.errors, "items": items}
@@ -421,15 +489,27 @@ def fix_command(i):
     return "update %s to %s" % (i["name"], i["fixed"])
 
 
-def problems(summary):
-    """Urgent flaws: ONE problem per package version, listing its flaws and every folder that uses it."""
+def _why_not(done):
+    return "\n    why Hale did not fix it itself: %s" % done["reason"] if done and done.get("reason") else ""
+
+
+def problems(summary, fixes_done=None):
+    """Urgent flaws: ONE problem per package version, listing its flaws and every folder that uses it.
+
+    fixes_done (appfix.Fixer.run): folders Hale fixed, will fix, or leaves alone because the app is stopped are not
+    a person's problem; for the others the mail says why Hale did not fix it itself.
+    """
+    fixes_done = fixes_done or {}
     per = {}
     for i in summary.get("items", []):
         if i["urgent"]:
             per.setdefault((i["eco"], i["name"], i["version"]), []).append(i)
     out = []
     for (eco, name, ver), its in sorted(per.items()):
-        where = sorted({w for i in its for w in i["where"]})
+        where = sorted({w for i in its for w in i["where"]
+                        if (fixes_done.get(w) or {}).get("outcome") not in ("fixed", "would-fix", "later", "stopped")})
+        if not where:
+            continue
         mal = any(i["malware"] for i in its)
         kev = any(i["kev"] for i in its)
         fixes = [i["fixed"] for i in its if i["fixed"]]
@@ -447,6 +527,7 @@ def problems(summary):
                      "server. Flaws like these are now found and used within days of being published.\n\n"
                      "What to do, in each folder above: %s\nthen restart the app. `sudo hale shield scan` checks again; "
                      "this alert clears by itself once the fixed version is in."
-                     % (title, "\n".join(lines), "\n".join("  " + w for w in where[:20]), fix_command(fix))),
+                     % (title, "\n".join(lines), "\n".join("  " + w + _why_not(fixes_done.get(w))
+                                                                           for w in where[:20]), fix_command(fix))),
         })
     return out

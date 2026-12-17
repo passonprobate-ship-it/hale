@@ -3,6 +3,7 @@
 Every 4 hours (hale-shield.timer), under the run lock:
   1. Ubuntu Pro       attach with /etc/hale/pro.token, turn on esm-infra / esm-apps / livepatch   (pro.py)
   2. known flaws      app packages vs OSV.dev, CISA KEV and EPSS; urgent ones mailed             (vulns.py)
+                      urgent ones in a running npm app fixed, tested, kept or put back  (appfix.py)
   3. hardening        safe fixes applied and checked; the risky ones mailed                      (harden.py)
   4. break-in watch   what changed that Hale did not do                                          (watch.py)
 Ubuntu's own packages: the security run (hale-security.timer, every 4 hours) installs their fixes.
@@ -35,8 +36,8 @@ def _tests(cfg):
         return None
 
 
-def check(cfg, log, only=None, dry_run=False):
-    """Run the shield. Returns (summary dict, problems)."""
+def check(cfg, log, only=None, dry_run=False, fix_apps=True):
+    """Run the shield. Returns (summary dict, problems). fix_apps=False: only look at app packages."""
     apply = not dry_run and (cfg.get("policy", "mode", "plan") == "auto")
     harden_apply = apply and (cfg.get("shield", "harden", "auto") or "auto") == "auto"
     online = cfg.getbool("shield", "online", True)
@@ -57,8 +58,26 @@ def check(cfg, log, only=None, dry_run=False):
             from . import vulns
             feeds = vulns.Feeds(cfg.cache_dir(), online=online, timeout=cfg.getint("eol", "timeout", 20), log=log)
             v = vulns.assess(cfg, feeds, log=log)
+            done = {}
+            try:
+                from . import appfix
+                done = appfix.Fixer(cfg, log, feeds).run(v, apply=apply and fix_apps)
+            except Exception as e:
+                summary["notes"].append("fixing app packages crashed: %s" % e)
+                log.line("shield: fixing app packages crashed: %s" % e)
+            if any(d["outcome"] == "fixed" for d in done.values()):
+                v = vulns.assess(cfg, feeds, log=log)  # what is true now
+            for folder, d in sorted(done.items()):
+                if d["outcome"] == "fixed":
+                    summary["fixed"].append("%s in %s (the app was tested and runs)" % (d["said"], folder))
+                elif d["outcome"] == "would-fix":
+                    summary["notes"].append("can be fixed by Hale at the next check: %s in %s" % (d["said"], folder))
+                elif d["outcome"] == "later":
+                    summary["notes"].append("%s in %s waits: %s" % (d["said"], folder, d["reason"]))
+                elif d["outcome"] == "stopped":
+                    summary["notes"].append("urgent flaw left alone in %s: %s; Hale looks again once it runs" % (folder, d["reason"]))
             summary["vulns"] = v
-            problems += vulns.problems(v)
+            problems += vulns.problems(v, done)
         except Exception as e:
             summary["notes"].append("flaw scan crashed: %s" % e)
             log.line("shield: flaw scan crashed: %s" % e)
@@ -102,6 +121,8 @@ def text(summary, verbose=False):
                                                        ", ".join(i["cves"][:1]) or i["id"], (" " + "; ".join(i["why"])) if i["why"] else
                                                        (" " + i["severity"].lower() if i["severity"] else ""),
                                                        i["fixed"] or "no fix yet"))
+        if v.get("not_installed"):
+            lines.append("  not counted: %d listed by a lockfile but not installed here (test and build tools)" % v["not_installed"])
         for e in v.get("errors", [])[:3]:
             lines.append("  could not check: %s" % e)
     for f in summary.get("fixed", []):

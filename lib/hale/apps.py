@@ -38,8 +38,19 @@ def _script_dir_wins(cwd, script):
     return not (cwd and real.startswith(os.path.realpath(cwd).rstrip("/") + "/"))
 
 
-def _pm2_apps():
-    apps = []
+def process_dir(env):
+    """The folder a PM2 process's app lives in (pm2_env), or None."""
+    cwd, script = env.get("pm_cwd"), env.get("pm_exec_path")
+    # started from another folder (e.g. `pm2 start /srv/app/run.sh` from /root): the app
+    # lives where its script is, not where pm2 was run
+    if _script_dir_wins(cwd, script):
+        cwd = os.path.dirname(os.path.realpath(script))
+    return cwd if cwd and os.path.isdir(cwd) else None
+
+
+def pm2_raw():
+    """[(user, [process as `pm2 jlist` gives it])] for every user running a PM2 daemon."""
+    res = []
     for user in pm2_users():
         home = os.path.expanduser("~" + user)
         if os.geteuid() == 0 and user != "root":
@@ -53,17 +64,18 @@ def _pm2_apps():
             procs = json.loads(out[out.find("["):]) if "[" in out else []
         except ValueError:
             procs = []
+        res.append((user, procs))
+    return res
+
+
+def _pm2_apps():
+    out = []
+    for user, procs in pm2_raw():
         for p in procs:
-            env = p.get("pm2_env", {})
-            cwd = env.get("pm_cwd")
-            script = env.get("pm_exec_path")
-            # started from another folder (e.g. `pm2 start /srv/app/run.sh` from /root): the app
-            # lives where its script is, not where pm2 was run
-            if _script_dir_wins(cwd, script):
-                cwd = os.path.dirname(os.path.realpath(script))
-            if cwd and os.path.isdir(cwd):
-                apps.append({"name": p.get("name"), "dir": cwd, "user": user, "source": "pm2"})
-    return apps
+            d = process_dir(p.get("pm2_env", {}))
+            if d:
+                out.append({"name": p.get("name"), "dir": d, "user": user, "source": "pm2"})
+    return out
 
 
 def discover(cfg=None):

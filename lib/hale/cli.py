@@ -347,8 +347,9 @@ def cmd_shield(cfg, args):
             watch.Watcher(cfg, log).check(accept=True)
             print("break-in watch: the current state is now the picture; its alerts clear on the next check")
             return 0
-        only = {"scan": ["vulns"], "harden": ["harden"], "watch": ["watch"], "pro": ["pro"]}.get(args.action)
-        summary, problems = shield.check(cfg, log, only=only, dry_run=args.dry_run)
+        only = {"scan": ["vulns"], "fix": ["vulns"], "harden": ["harden"], "watch": ["watch"], "pro": ["pro"]}.get(args.action)
+        summary, problems = shield.check(cfg, log, only=only, dry_run=args.dry_run,
+                                         fix_apps=args.action in ("check", "fix"))
         if args.action == "check" and not args.dry_run:
             ok, detail = mail.notify(cfg, "shield", problems, log=log)
         else:
@@ -753,7 +754,7 @@ def main(argv=None):
     p = sub.add_parser("shield", help="security beyond updates: known flaws, safe hardening, break-in watch, Ubuntu Pro")
     p.set_defaults(fn=cmd_shield)
     p.add_argument("action", nargs="?", default="status",
-                   choices=["status", "check", "scan", "harden", "watch", "pro", "accept", "undo"])
+                   choices=["status", "check", "scan", "fix", "harden", "watch", "pro", "accept", "undo"])
     p.add_argument("--dry-run", action="store_true", help="say what would change; change nothing, mail nothing")
     p.add_argument("--verbose", action="store_true", help="list every flaw, not only the urgent ones")
     p.add_argument("--json", action="store_true")
