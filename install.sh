@@ -54,6 +54,10 @@ if [[ -d /etc/needrestart ]]; then
 # Installed by Hale (install.sh). Hale restarts its own services itself.
 $nrconf{override_rc}->{qr(^hale-)} = 0;
 push(@{$nrconf{blacklist_rc}}, qr(^hale-));
+# While Hale does the service restarts after library updates (it restarts them one at a time at the end of a
+# run and tests the machine), needrestart only lists them. Hale touches the file every 15 minutes; if Hale is
+# removed, stopped, or set to [restarts] by = system, needrestart restarts services by itself again.
+if (-e '/var/lib/hale/own-restarts' && -M '/var/lib/hale/own-restarts' < 2) { $nrconf{restart} = 'l'; }
 NR
 fi
 systemctl is-enabled -q hale-security.timer 2>/dev/null && systemctl restart hale-security.timer   # new schedule

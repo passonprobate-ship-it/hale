@@ -505,6 +505,12 @@ def cmd_ledger(cfg, args):
             bits[-1] = e.get("about") or e.get("member") or ""
         if e.get("reason"):
             bits.append("- " + e["reason"][:160])
+        if e["event"] == "restarted-services":
+            bits[-1] = ", ".join(e.get("services") or []) or "none"
+            if e.get("failed"):
+                bits.append("- did not come back: " + ", ".join(e["failed"]))
+            if e.get("tests") and e["tests"] != "ok":
+                bits.append("- tests: " + e["tests"][:160])
         if e["event"] == "run-end":
             bits.append("result=%s" % e.get("result"))
             for u in e.get("units", []):

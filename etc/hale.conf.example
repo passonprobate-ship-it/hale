@@ -42,6 +42,14 @@ log_dirs = /var/log
 cert_paths = /etc/letsencrypt/live/*/cert.pem
 cert_days = 14
 restarts_per_day = 3
+loop_restarts = 20     ; a service systemd restarts this often between two heals, twice in a row, is mailed as a restart loop
+; ignore_services =    ; services healing and the checks leave alone, e.g. serial-getty@ttyS1.service
+
+[restarts]
+by = hale              ; hale = after library updates Hale restarts the services that need it, one at a time, at the end
+                       ; of a run in the window, then tests the machine; needrestart only lists. system = leave it to
+                       ; needrestart (all at once, whenever a package changes). Only with [policy] mode = auto
+never =                ; services Hale must never restart this way (names or globs), e.g. postgresql@*, billing
 
 [paths]
 ; state_dir = /var/lib/hale     ; default as root; ~/.local/state/hale otherwise

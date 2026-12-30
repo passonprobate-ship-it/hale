@@ -382,8 +382,9 @@ class Checker(object):
             gone = [s for s in gone if s not in on_demand]
         if not gone:
             return [self._r("services-after-run", "all", True, "all %d services from before the last run are up" % len(before))]
-        return [self._r("services-after-run", "down", False, "%d service%s running before the last Hale run %s not running now" % (
-            len(gone), "" if len(gone) == 1 else "s", "is" if len(gone) == 1 else "are"),
+        return [self._r("services-after-run", "down", False, "%d service%s running before the last Hale run %s not running now (%s%s)" % (
+            len(gone), "" if len(gone) == 1 else "s", "is" if len(gone) == 1 else "are",
+            ", ".join(gone[:3]), ", ..." if len(gone) > 3 else ""),
             "These ran when the run %s started, and don't now:\n  %s\n\nIf someone stopped them on purpose, nothing "
             "to do (it clears 2 days after the run, or add them to [heal] ignore_services). If not, the run may have "
             "broken them.\n\nWhat to do:\n  systemctl status %s\n  sudo hale ledger -n 20   (what the run changed)" % (

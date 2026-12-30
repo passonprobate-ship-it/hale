@@ -355,7 +355,37 @@ Each run (and a light check every 15 minutes):
 - **Reboot pending for over 7 days:** do it in the next window
 - **Hale's own last run died:** finish or roll back the unit it was in
 
+- **A service that restarts itself over and over** (0.14.1): systemd's restart counters are compared between two heals;
+  `[heal] loop_restarts` (20) or more in two heals in a row is a loop. Email with the last log lines. Hale does not stop
+  the service: only a person knows whether it is needed. (A service with `Restart=always` that dies at once is never
+  "failed", so nothing else saw it: on one server a serial console on a port that did not exist restarted 52,000 times a
+  week and grew the journal to 4 GB, for a month.)
+
 Healing never deletes app data, databases or user files.
+
+### Restarts after library updates (0.14.1)
+
+After a library update (libc, OpenSSL) the running services still use the old copy until they restart. Ubuntu's
+needrestart restarts them from an apt hook. Hale silences it during its own units (`NEEDRESTART_SUSPEND`), so the
+restarts used to happen hours later, when unattended-upgrades next touched any package: every service at once, at any
+hour, with no test afterwards and nobody to notice a service that did not come back. (Seen on a real server: Hale put a
+libc update in at 03:32; at 06:28 unattended-upgrades removed an old kernel and needrestart then restarted the mail
+stack, the database and the process manager together. One service did not come back, and the first sign was a "needs
+you" mail from the services check half an hour later.)
+
+With `[policy] mode = auto` and `[restarts] by = hale` (the default) Hale does them itself (`restarts.py`):
+
+- needrestart only lists. `/etc/needrestart/conf.d/hale.conf` sets list mode while `/var/lib/hale/own-restarts` exists
+  and is younger than 2 days; heal touches that file every 15 minutes. A Hale that is removed, stopped, in plan mode or
+  set to `by = system` hands the restarts back to the system by itself. Only the real config touches the file.
+- At the end of a run that went well (not paused, in the window or `--now`, no reboot about to happen), Hale asks
+  `needrestart -b` which services need a restart, restarts them one at a time, then runs the machine's tests.
+- Left alone, to get the new copy at the next reboot: needrestart's own never-restart list (D-Bus, logins, consoles,
+  display managers, network daemons, Docker), Hale's services, units systemd refuses to restart, `pm2-*` when
+  `[apps] restart = no`, and anything in `[restarts] never`.
+- A service that does not come back, or a failing test, is a needs-you mail (`run:restarts`); heal keeps trying a failed
+  service. Nothing is rolled back: the update was already kept, and there is no old copy to go back to in memory.
+- The ledger gets `restarted-services` (which, which failed, which were left, the tests).
 
 ## 10. Configuration
 

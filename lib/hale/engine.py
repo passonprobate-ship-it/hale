@@ -268,6 +268,12 @@ class Run(object):
                 result = "busy"
                 self.say("stopping the run: apt is busy with another package manager")
                 break
+        self.restart_problem = None
+        if result == "ok" and not only and not pause and in_win:
+            try:
+                self.restart_services(base)
+            except Exception as ex:  # never fail a good run over this
+                self.say("could not restart services after the run: %s" % ex)
         self.event("run-end", result=result, units=[{"unit": a, "outcome": b, "why": c} for a, b, c in self.results])
         if any(b == "kept" for _, b, _ in self.results):
             # The status snapshot above was taken before the units ran; without a fresh look the
@@ -308,6 +314,28 @@ class Run(object):
             self.event("reboot", reason="a reboot was pending for over 7 days")
             self.reboot_after = True
         return {"ok": 0, "rolled-back": 1, "stuck": 3, "awaiting-reboot": 0, "busy": 4}.get(result, 0)
+
+    def restart_services(self, base, pending=None):
+        """Services still running an old copy of an updated library are restarted here, one at a time, in the window,
+        and the machine's tests run afterwards (restarts.py). Before 0.14.1 needrestart did it hours later, all at
+        once and untested, the next time unattended-upgrades touched a package."""
+        from . import restarts
+        restarts.sync_flag(self.cfg)
+        if not restarts.owns(self.cfg):
+            return None
+        res = restarts.restart_pending(self.cfg, self.log, svcs=pending)
+        if res["left"]:
+            self.say("not restarted (they get the new libraries at the next reboot): %s" % ", ".join(sorted(res["left"])))
+        if not res["restarted"] and not res["failed"]:
+            return res
+        ok, fails = probes.check(base, self.cfg, log=self.log)
+        self.event("restarted-services", what="restarted services that ran old libraries", services=res["restarted"], failed=res["failed"], left=sorted(res["left"]),
+                   tests="ok" if ok else "; ".join(fails))
+        self.say("restarted %d service(s) that ran old libraries: %s" % (
+            len(res["restarted"]) + len(res["failed"]), ", ".join(res["restarted"] + res["failed"])))
+        if res["failed"] or not ok:
+            self.restart_problem = (res, [] if ok else fails)
+        return res
 
     def start_release(self, u):
         """The Ubuntu release upgrade: backup copy first (release_run.start); the reboots finish it."""
@@ -422,6 +450,17 @@ class Run(object):
                       "text": "Hale could not roll back %s after a failure, so that part of the machine may be between "
                               "two versions. Hale will not upgrade anything else until it is fixed.\n\n%s\n"
                               "  When fixed:          sudo hale run   (it retries the rollback first)" % (stuck.get("unit"), steps_ledger)})
+        if getattr(self, "restart_problem", None):
+            res, fails = self.restart_problem
+            P.append({"key": "run:restarts", "title": "a service restart after an update did not go well",
+                      "text": "After a library update, Hale restarted the services that still ran the old copy:\n  %s\n\n%s%s"
+                              "Risk: something on this machine may not be running. Nothing was undone: the update "
+                              "itself was fine, and the old copies are gone from memory after a restart either way.\n\n"
+                              "What to do:\n  systemctl status %s\n%s" % (
+                                  ", ".join(res["restarted"] + res["failed"]),
+                                  ("These did not come back (Hale's healing keeps trying them):\n  %s\n\n" % ", ".join(res["failed"])) if res["failed"] else "",
+                                  ("These tests fail since the restarts:\n%s\n\n" % "\n".join("  - " + f for f in fails)) if fails else "",
+                                  " ".join(res["failed"] or res["restarted"][:5]), steps_ledger)})
         for uid, outcome, _ in self.results:
             u, why = self.reasons.get(uid, ({"title": uid, "items": []}, ""))
             items = "\n".join("  " + i for i in u.get("items", [])[:15])

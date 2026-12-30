@@ -4,6 +4,7 @@ Runs every 15 minutes (hale-heal.timer) and at the start of every run. Each chec
 person must handle ({key, title, text}); everything Hale fixed by itself just goes in the ledger.
 
   failed services     restart, at most [heal] restarts_per_day (3) per service; then email with the last log lines
+  restart loops       a service systemd starts again and again ([heal] loop_restarts, 20, in two heals in a row): email
   disk                over disk_clean (85%): clean apt cache, old kernels, journald (to 500 MB), Docker dangling
                       images (only if Docker runs), old rotated logs. Still over disk_alert (90%): email
   certificates        expiring within cert_days (14): `certbot renew`; still expiring (or no certbot): email
@@ -18,6 +19,7 @@ kernels, the journal and already-rotated log files.
 import glob
 import os
 import re
+import time
 
 from . import util
 from .ledger import Ledger, State
@@ -81,6 +83,54 @@ class Healer(object):
                          "  3. If it is not needed:    sudo systemctl disable --now %s\n\n"
                          "Its last log lines:\n%s" % (svc, c["n"], svc, svc, svc, svc, _indent(_journal_tail(svc))))})
         state["restarts"] = counts
+        util.write_json(self.state_path, state)
+        return problems
+
+    # ------------------------------------------------------------ services that restart over and over
+
+    def loops(self, counts=None, now=None):
+        """A service with Restart=always that dies at once never shows as failed: systemd starts it again every
+        few seconds, for weeks (seen: a serial console on a port that was not there, 52,000 restarts in a week and
+        a 4 GB journal). Hale compares systemd's restart counters between two heals; [heal] loop_restarts (20) or
+        more in both of two heals in a row is a loop. Hale does not stop it: only a person knows if it is needed."""
+        if counts is None:
+            rc, out, _ = util.run(["systemctl", "show", "--type=service", "--state=loaded", "-p", "Id,NRestarts", "*"], timeout=60)
+            counts = {}
+            for block in out.strip().split("\n\n"):
+                f = dict(l.split("=", 1) for l in block.splitlines() if "=" in l)
+                try:
+                    if f.get("Id") and int(f.get("NRestarts") or 0) > 0:
+                        counts[f["Id"]] = int(f["NRestarts"])
+                except ValueError:
+                    pass
+        now = time.time() if now is None else now
+        limit = self.cfg.getint("heal", "loop_restarts", 20)
+        ignore = _paths(self.cfg, "ignore_services", "")
+        state = util.load_json(self.state_path, {}) or {}
+        prev = state.get("nrestarts") or {}
+        old, since, streaks = prev.get("counts") or {}, prev.get("time") or 0, prev.get("streaks") or {}
+        fresh = 0 < now - since <= 3600   # two heals close together; after a long gap or a boot, start counting again
+        new_streaks, problems = {}, []
+        for svc, n in sorted(counts.items()):
+            if svc.startswith("hale") or svc in ignore or not fresh or svc not in old or n - old[svc] < limit:
+                continue
+            new_streaks[svc] = int(streaks.get(svc, 0)) + 1
+            if new_streaks[svc] < 2:
+                continue
+            mins = max(1, int(round((now - since) / 60.0)))
+            problems.append({
+                "key": "loop:" + svc,
+                "title": "the service %s restarts itself over and over" % svc,
+                "text": ("%s stops as soon as it starts, and systemd starts it again: %d times in the last %d minutes "
+                         "(%d times since the machine started). It never counts as failed, so nothing else reports "
+                         "it.\n\nRisk: whatever %s does is not being done, and its log lines fill the journal.\n\n"
+                         "What to do:\n"
+                         "  1. Look at why it stops:    sudo journalctl -u %s -n 50\n"
+                         "  2. If it is not needed:     sudo systemctl mask --now %s\n"
+                         "     (undo: sudo systemctl unmask %s)\n"
+                         "  3. If Hale should not watch it: add it to [heal] ignore_services\n\n"
+                         "Its last log lines:\n%s" % (svc, n - old[svc], mins, n, svc, svc, svc, svc, _indent(_journal_tail(svc, 8))))})
+        state["nrestarts"] = {"counts": counts, "time": now, "streaks": new_streaks}
         util.write_json(self.state_path, state)
         return problems
 
@@ -299,7 +349,12 @@ class Healer(object):
 
     def heal(self, allow_reboot=False):
         problems = []
-        for check in (self.dead_run, self.dpkg, self.vendor_sources, self.logrotate, self.services, self.disk,
+        try:
+            from . import restarts
+            restarts.sync_flag(self.cfg)   # tells needrestart whether Hale does the service restarts (restarts.py)
+        except Exception as e:
+            self.log.line("heal: restarts flag: %s" % e)
+        for check in (self.dead_run, self.dpkg, self.vendor_sources, self.logrotate, self.services, self.loops, self.disk,
                       self.certs, self.clock):
             try:
                 problems += check()
