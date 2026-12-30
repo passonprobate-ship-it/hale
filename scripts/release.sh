@@ -30,6 +30,12 @@ code_ver="$(sed -n 's/^HALE_VERSION = "\(.*\)"/\1/p' lib/hale/util.py)"
 [[ "$code_ver" == "$ver" ]] || { echo "lib/hale/util.py says $code_ver, not $ver" >&2; exit 1; }
 git rev-parse -q --verify "refs/tags/v$ver" >/dev/null && { echo "tag v$ver exists" >&2; exit 1; }
 python3 -B -W ignore::ResourceWarning -m unittest discover -s tests -q
+# The same tests again as an installed machine runs them in its self-test: only what install.sh copies to /opt/hale.
+# (0.14.1 passed here and failed on every server: a test read install.sh, which is not installed.)
+as_installed="$(mktemp -d)"; trap 'rm -rf "$as_installed"' EXIT
+cp -a bin lib data etc systemd tests DESIGN.md README.md "$as_installed/"
+(cd "$as_installed" && python3 -B -W ignore::ResourceWarning -m unittest discover -s "$as_installed/tests" -q) \
+    || { echo "the tests fail in the installed layout (a test needs a file that is not installed?)" >&2; exit 1; }
 
 git tag -a "v$ver" -m "Hale $ver"
 git push -q origin "v$ver"

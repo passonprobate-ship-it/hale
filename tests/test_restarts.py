@@ -133,7 +133,10 @@ class TestRestarts(unittest.TestCase):
         self.assertEqual((res["restarted"], res["failed"], res["left"], sysm.restarted), ([], [], {}, []))
 
     def test_needrestart_config_line_is_installed(self):
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "install.sh")) as f:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "install.sh")
+        if not os.path.exists(path):
+            self.skipTest("install.sh is not part of an installed Hale (/opt/hale has bin, lib, data, etc, systemd, tests)")
+        with open(path) as f:
             text = f.read()
         self.assertIn("-M '%s' < 2" % restarts.FLAG, text)
         self.assertIn("$nrconf{restart} = 'l';", text)
